@@ -131,3 +131,9 @@ test('revisão: hora do dado mais de 1 min no futuro é velha', () => {
   assert.equal(lerUso(arquivo({ ...base, t: AGORA + MIN }), AGORA).velho, false);
   assert.equal(lerUso(arquivo({ ...base, t: AGORA + MIN + 1 }), AGORA).velho, true);
 });
+
+test('paraTela: sem o limite de 5 h, só a semana', () => {
+  const u = { cincoHoras: null, semana: { pct: 66, resetaEm: AGORA + DIA }, atualizadoEm: AGORA, velho: false };
+  assert.deepEqual(paraTela(u, AGORA, { mostrarCincoHoras: false }).map((l) => l.rotulo), ['Semana']);
+  assert.deepEqual(paraTela(u, AGORA, { mostrarCincoHoras: true }).map((l) => l.rotulo), ['5 h', 'Semana']);
+});

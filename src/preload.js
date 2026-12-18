@@ -7,7 +7,13 @@ contextBridge.exposeInMainWorld('atlas', {
   retomar: (id) => ipcRenderer.invoke('retomar', id),
   recomecar: (id) => ipcRenderer.invoke('recomecar', id),
   escrever: (id, dados) => ipcRenderer.invoke('escrever', id, dados),
-  microfone: () => ipcRenderer.invoke('microfone'),
+  microfone: (id) => ipcRenderer.invoke('microfone', id),
+  // Caps Lock com outro app na frente: pede o vigia da luz e recebe o aviso de que apagou.
+  vigiarCaps: (sim) => ipcRenderer.invoke('vigiarCaps', sim),
+  aoCapsApagado: (cb) => ipcRenderer.on('capsApagado', () => cb()),
+  avisarGravando: (gravando) => ipcRenderer.invoke('avisarGravando', gravando),
+  pararVoz: (id, visto) => ipcRenderer.invoke('pararVoz', id, visto),
+  cancelarVoz: (id) => ipcRenderer.invoke('cancelarVoz', id),
   // Miniatura (data URL ou null) da imagem na área de transferência ou de um arquivo de imagem.
   miniaturaDaArea: () => ipcRenderer.invoke('miniaturaDaArea'),
   miniaturaDoArquivo: (caminho) => ipcRenderer.invoke('miniaturaDoArquivo', caminho),
@@ -18,6 +24,10 @@ contextBridge.exposeInMainWorld('atlas', {
   pedirFechar: (id) => ipcRenderer.invoke('pedirFechar', id),
   menuCartao: (id) => ipcRenderer.invoke('menuCartao', id),
   uso: () => ipcRenderer.invoke('uso'),
+  // Sinal de vida da tela para o diagnóstico ({ clique, tecla, alvo }), a cada 2 s.
+  pulso: (info) => ipcRenderer.send('pulso', info),
+  // A tela recriou os terminais com a lista (depois de recarregar, o main manda redesenhar).
+  telaPronta: () => ipcRenderer.invoke('telaPronta'),
   listarGrupos: () => ipcRenderer.invoke('listarGrupos'),
   criarGrupo: (nome) => ipcRenderer.invoke('criarGrupo', nome),
   renomearGrupo: (id, nome) => ipcRenderer.invoke('renomearGrupo', id, nome),
@@ -33,6 +43,9 @@ contextBridge.exposeInMainWorld('atlas', {
   definirConfig: (cfg) => ipcRenderer.invoke('definirConfig', cfg),
   lerJarvis: () => ipcRenderer.invoke('lerJarvis'),
   definirJarvis: (ligado) => ipcRenderer.invoke('definirJarvis', ligado),
+  // Onda sonora: { ligado, fala: { t, passo, niveis } | null }.
+  ondaJarvis: () => ipcRenderer.invoke('ondaJarvis'),
+  aoOndaJarvis: (cb) => ipcRenderer.on('ondaJarvis', (_e, o) => cb(o)),
   // Caminho no disco de um arquivo arrastado ('' se não for arquivo do disco).
   caminhoDoArquivo: (arquivo) => {
     try { return webUtils.getPathForFile(arquivo); } catch { return ''; }

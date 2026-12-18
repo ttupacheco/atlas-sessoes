@@ -49,8 +49,9 @@ Ao fechar uma sessão, o Atlas pode digitar `/salvar` nela e esperar a resposta 
 
 Estes recursos dependem de peças que não vêm no repositório. Sem elas, o Atlas funciona normalmente e só esse recurso fica parado.
 
-- **Barras de uso do plano (5 h e semana).** O Atlas lê `~/.claude/atlas/uso.json`, gravado pela sua status line. O instalador só acrescenta a linha que grava esse arquivo se você tiver uma status line em `~/.claude/statusline-uso.sh` com a linha `input=$(cat)`. Para usar a de exemplo, copie `hook/statusline-exemplo.sh` para `~/.claude/statusline-uso.sh`, aponte o `statusLine` do seu `settings.json` para ela e rode `./atualizar.sh` de novo. Ela usa o [`jq`](https://jqlang.org/).
-- **Modo Jarvis.** A chave nas Configurações liga ou desliga a leitura em voz alta das respostas, criando ou apagando o arquivo `~/.claude/jarvis/ligado`. Quem efetivamente lê em voz alta é um hook seu que respeite esse arquivo; ele não vem no repositório.
+- **Barras de uso do plano (5 h e semana).** A de 5 h pode ser escondida nas Configurações. O Atlas lê `~/.claude/atlas/uso.json`, gravado pela sua status line. O instalador só acrescenta a linha que grava esse arquivo se você tiver uma status line em `~/.claude/statusline-uso.sh` com a linha `input=$(cat)`. Para usar a de exemplo, copie `hook/statusline-exemplo.sh` para `~/.claude/statusline-uso.sh`, aponte o `statusLine` do seu `settings.json` para ela e rode `./atualizar.sh` de novo. Ela usa o [`jq`](https://jqlang.org/).
+- **Modo Jarvis.** Conversa por voz: respostas curtas faladas em voz alta, com uma onda sonora no cabeçalho. A chave fica nas Configurações, e a voz se instala à parte: veja [jarvis/README.md](jarvis/README.md).
+- **Microfone.** Com a voz do Claude Code no modo tap (`"voice": { "enabled": true, "mode": "tap" }` no `~/.claude/settings.json`), o botão do terminal, o ⌘D e o Caps Lock gravam na sessão aberta. Caps Lock: luz acesa grava, luz apagada (em qualquer app) para e envia. Trocar de sessão cancela a gravação.
 
 ## Desinstalar
 

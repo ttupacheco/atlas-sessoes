@@ -195,6 +195,9 @@ kbd { font: 11px var(--fonte-ui); color: var(--dica); }
   50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--vermelho) 0%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) { .botao-microfone--gravando { animation: none; } }
+/* Onda sonora do Jarvis no cabeçalho (tela.js desenharOnda). */
+.onda { flex-shrink: 0; margin-left: auto; width: 178px; height: 22px; color: var(--giz); }
+.onda[hidden] { display: none; }
 /* Miniaturas das imagens coladas, junto da caixa do claude (tela.js conferirMiniaturas). */
 .miniaturas {
   position: absolute; z-index: 5; display: flex; gap: 5px; padding: 4px;

@@ -12,7 +12,9 @@ const { precisaConfirmarFechar, modeloMenuCartao, modeloMenuApp, bolinha } = req
 const { instanciaUnica } = require('./instancia.js');
 const { dialogoFechar, dialogoSair } = require('./salvar.js');
 const jarvis = require('./jarvis.js');
+const { criarVigiaCaps } = require('./capsfora.js');
 const { tamanhoFonteValido } = require('./config.js');
+const { criarDiagnostico, criarVigiaPulso } = require('./diagnostico.js');
 const { execFile } = require('node:child_process');
 
 const ehDemo = process.env.ATLAS_DEMO === '1';
@@ -36,8 +38,31 @@ const PASTA_EVENTOS = demo ? demo.pastaEventos : path.join(os.homedir(), '.claud
 const ARQUIVO_USO = demo ? demo.arquivoUso : path.join(os.homedir(), '.claude', 'atlas', 'uso.json');
 // Modo Jarvis: pasta fixa (em demo, uma temporária). A tela só manda um booleano, nunca um caminho.
 const PASTA_JARVIS = demo ? demo.pastaJarvis : path.join(os.homedir(), '.claude', 'jarvis');
-const matarSay = () => { execFile('killall', ['say'], () => {}); };
-const usoAgora = () => paraTela(lerUso(ARQUIVO_USO, Date.now()), Date.now());
+const matarSay = () => { execFile('killall', ['say'], () => {}); jarvis.calar(); };
+// Tocou no microfone ou trocou de sessão: a fala em andamento para (em demo, nada).
+const calarJarvis = () => { if (!demo && jarvis.estaLigado(PASTA_JARVIS)) matarSay(); };
+let frente; // última sessão gravada como a da frente
+function atualizarFrente(cartoes) {
+  const c = cartoes.find((x) => x.selecionada);
+  const id = c ? c.id : '';
+  if (id === frente) return;
+  const primeira = frente === undefined;
+  try { jarvis.definirFrente(PASTA_JARVIS, id); frente = id; } catch (err) { console.error('jarvis:', err); return; }
+  if (!primeira) calarJarvis();
+}
+const usoAgora = () => paraTela(lerUso(ARQUIVO_USO, Date.now()), Date.now(), gerente.lerConfig());
+
+// Diagnóstico de tela travada: ~/Library/Application Support/atlas/diagnostico.log (em demo,
+// só no console). A tela manda um sinal a cada 2 s; o vigia anota quando ele some e volta.
+const diag = criarDiagnostico({
+  arquivo: demo ? null : path.join(app.getPath('userData'), 'diagnostico.log'),
+  espelho: demo ? (linha) => process.stdout.write('diagnóstico: ' + linha) : null,
+});
+const vigia = criarVigiaPulso({ registrar: diag.registrar });
+let semRespostaDesde = null; // o macOS avisou que a tela não processou clique/tecla
+let recarregarAoCair = false; // tela presa derrubada: o reload vem quando ela terminar de cair
+let recarregando = false; // ⌘⇧R pedido: a tela nova avisa (telaPronta) e o claude redesenha
+let errosNoMinuto = { minuto: 0, n: 0 }; // teto de erros da tela no log
 
 let podeFechar = false;
 let perguntando = false;
@@ -93,7 +118,9 @@ const gerente = criarGerente({
   aoCartoes: (cartoes) => {
     enviar('cartoes', cartoes);
     atualizarDock(cartoes);
+    atualizarFrente(cartoes);
   },
+  aoVoz: calarJarvis,
   aoDados: (id, dados) => enviar('dados', id, dados),
   // Retomar reaproveita o terminal da tela: ela limpa antes da saída nova chegar.
   aoRetomar: (id) => enviar('retomar', id),
@@ -127,7 +154,33 @@ function montarMenu() {
     microfone: () => enviar('microfone'),
     tamanhoFonte: () => gerente.lerConfig().tamanhoFonte,
     definirTamanhoFonte: (n) => aplicarTamanhoFonte(n),
+    recarregarTela: () => recarregarTela('menu'),
   })));
+}
+
+// Refaz só a tela (as sessões e os ptys ficam no main). Tela presa em JavaScript não atende o
+// reload: derruba o processo dela antes, e o reload sobe um novo.
+function recarregarTela(motivo) {
+  if (!janela || janela.isDestroyed()) return;
+  diag.registrar(`recarregar a tela (${motivo}) · ${vigia.retrato()}${semRespostaDesde != null ? ' · macOS dizia sem resposta' : ''}`);
+  recarregando = true;
+  const presa = vigia.estaParada() || semRespostaDesde != null;
+  vigia.reiniciar();
+  semRespostaDesde = null;
+  const wc = janela.webContents;
+  if (presa && !wc.isCrashed()) {
+    // O reload só pega depois que o processo preso acaba (render-process-gone); 3 s sem isso:
+    // tenta assim mesmo.
+    recarregarAoCair = true;
+    try { wc.forcefullyCrashRenderer(); } catch { /* cai no prazo abaixo */ }
+    setTimeout(() => {
+      if (!recarregarAoCair || wc.isDestroyed()) return;
+      recarregarAoCair = false;
+      wc.reload();
+    }, 3000);
+    return;
+  }
+  wc.reload();
 }
 
 // Ambiente do usuário (PATH do ~/.zshrc etc.), perguntado uma vez ao zsh. Em demo não precisa.
@@ -193,7 +246,13 @@ ipcMain.handle('selecionar', (_e, id) => gerente.selecionar(texto(id)));
 ipcMain.handle('retomar', (_e, id) => gerente.retomar(texto(id)));
 ipcMain.handle('recomecar', (_e, id) => gerente.recomecar(texto(id)));
 ipcMain.handle('escrever', (_e, id, dados) => gerente.escrever(texto(id), texto(dados)));
-ipcMain.handle('microfone', () => gerente.microfone());
+ipcMain.handle('microfone', (_e, id) => gerente.microfone(texto(id)));
+ipcMain.handle('avisarGravando', (_e, g) => { try { jarvis.definirGravando(PASTA_JARVIS, g === true); } catch (err) { console.error('jarvis:', err); } });
+const vigiaCaps = criarVigiaCaps({ aoApagar: () => enviar('capsApagado') });
+ipcMain.handle('vigiarCaps', (_e, sim) => { if (sim === true && !demo) vigiaCaps.vigiar(); else vigiaCaps.parar(); });
+app.on('will-quit', () => vigiaCaps.parar());
+ipcMain.handle('pararVoz', (_e, id, visto) => gerente.pararVoz(texto(id), visto === true));
+ipcMain.handle('cancelarVoz', (_e, id) => gerente.cancelarVoz(texto(id)));
 // Miniatura da imagem colada ou arrastada, para a faixa acima da caixa do claude. Só lê:
 // o claude pega a imagem de verdade sozinho (⌃V lê a área de transferência, o caminho vira
 // imagem). Volta um data URL pequeno ou null.
@@ -241,6 +300,13 @@ ipcMain.handle('trocarCor', (_e, id, cor) => {
   if (PALETA.includes(cor)) gerente.trocarCor(texto(id), cor);
 });
 ipcMain.handle('uso', () => usoAgora());
+ipcMain.on('pulso', (_e, info) => vigia.pulso(info));
+// A tela recriou os terminais com a lista: depois de um ⌘⇧R, cada claude redesenha a conversa.
+ipcMain.handle('telaPronta', () => {
+  if (!recarregando) return;
+  recarregando = false;
+  diag.registrar(`tela recarregada: ${gerente.redesenharTodas()} sessões redesenhadas`);
+});
 ipcMain.handle('listarGrupos', () => gerente.listarGrupos());
 ipcMain.handle('criarGrupo', (_e, nome) => {
   if (!curto(nome, NOME_GRUPO_MAX)) return { ok: false, erro: 'nome inválido' };
@@ -285,12 +351,19 @@ ipcMain.handle('definirConfig', (_e, cfg) => {
     if (!tamanhoFonteValido(cfg.tamanhoFonte)) return;
     novo.tamanhoFonte = cfg.tamanhoFonte;
   }
+  if (cfg.mostrarCincoHoras !== undefined) {
+    if (typeof cfg.mostrarCincoHoras !== 'boolean') return;
+    novo.mostrarCincoHoras = cfg.mostrarCincoHoras;
+  }
   if (!Object.keys(novo).length) return;
   return tentar(() => {
     gerente.definirConfig(novo);
     if (novo.tamanhoFonte !== undefined) enviar('tamanhoFonte', novo.tamanhoFonte);
+    if (novo.mostrarCincoHoras !== undefined) enviar('uso', usoAgora());
   });
 });
+const ondaAgora = () => ({ ligado: jarvis.estaLigado(PASTA_JARVIS), fala: jarvis.falaAtual(PASTA_JARVIS, Date.now()) });
+ipcMain.handle('ondaJarvis', () => ondaAgora());
 ipcMain.handle('lerJarvis', () => ({ ligado: jarvis.estaLigado(PASTA_JARVIS), voz: jarvis.vozAtual(PASTA_JARVIS) }));
 ipcMain.handle('definirJarvis', (_e, ligado) => {
   if (typeof ligado !== 'boolean') return;
@@ -342,17 +415,54 @@ function criarJanela() {
     return { action: 'deny' };
   });
   // Sessões só abrem com a tela pronta, para ela receber a saída desde o começo.
-  janela.webContents.once('did-finish-load', async () => {
+  // Depois de um ⌘⇧R a tela nasce vazia: as sessões já rodam, só a lista vai de novo.
+  let carregada = false;
+  janela.webContents.on('did-finish-load', async () => {
+    if (carregada) {
+      gerente.marcarPagina(false);
+      gerente.reenviar();
+      return;
+    }
+    carregada = true;
     await ambientePronto; // nunca rejeita; no pior caso espera ~5 s
     gerente.restaurar();
     if (demo) demo.depoisDeRestaurar(gerente, janela);
   });
   if (demo) janela.webContents.on('console-message', (e) => console.log('tela:', e.message));
+  // Erros da tela vão para o diagnóstico, até 20 por minuto (um erro em laço não enche o disco).
+  janela.webContents.on('console-message', (e) => {
+    if (e.level !== 'error' && e.level !== 3) return;
+    const minuto = Math.floor(Date.now() / 60000);
+    if (errosNoMinuto.minuto !== minuto) errosNoMinuto = { minuto, n: 0 };
+    if (++errosNoMinuto.n > 20) return;
+    const onde = e.sourceId ? ` (${path.basename(String(e.sourceId))}:${e.lineNumber})` : '';
+    diag.registrar(`erro na tela: ${e.message}${onde}`);
+  });
+  janela.webContents.on('preload-error', (_e, _caminho, erro) => diag.registrar(`erro no preload: ${erro && erro.message}`));
+  janela.webContents.on('render-process-gone', (_e, d) => {
+    diag.registrar(`tela caiu: ${d.reason} (código ${d.exitCode})`);
+    if (recarregarAoCair) {
+      recarregarAoCair = false;
+      setImmediate(() => { if (janela && !janela.isDestroyed()) janela.webContents.reload(); });
+      return;
+    }
+    // Caiu sozinha (não fui eu no ⌘⇧R, nem o app fechando): refaz a tela.
+    if (!recarregando && !podeFechar && d.reason !== 'clean-exit') recarregarTela('caiu sozinha');
+  });
+  janela.on('unresponsive', () => {
+    semRespostaDesde = Date.now();
+    diag.registrar(`macOS: a tela não responde · ${vigia.retrato()}`);
+  });
+  janela.on('responsive', () => {
+    if (semRespostaDesde != null) diag.registrar(`macOS: a tela voltou a responder depois de ${Math.round((Date.now() - semRespostaDesde) / 1000)} s`);
+    semRespostaDesde = null;
+  });
   janela.loadFile(path.join(__dirname, 'tela', 'index.html'));
   janela.on('focus', () => gerente.marcarFoco(true));
   janela.on('blur', () => gerente.marcarFoco(false));
   janela.on('close', async (e) => {
     if (podeFechar) return;
+    diag.registrar(`pedido de fechar a janela · ${vigia.retrato()}`);
     // Em demo não pergunta, a não ser com ATLAS_DEMO_RESPOSTA (fechar|cancelar, e no diálogo
     // das não salvas também salvar|sair) ou com o autoteste respondendo (demo.responder).
     const respostaDemo = demo ? process.env.ATLAS_DEMO_RESPOSTA : undefined;
@@ -455,14 +565,26 @@ async function pedirSair(naoSalvas, respostaDemo) {
 
 app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'; // o desfoque nativo escuro mesmo com o Mac no modo claro
+  diag.registrar(`Atlas aberto (versão ${app.getVersion()}, Electron ${process.versions.electron})`);
   montarMenu();
   observar(PASTA_EVENTOS, (id) => gerente.aoMudarEventos(id));
+  jarvis.observarJarvis(PASTA_JARVIS, () => enviar('ondaJarvis', ondaAgora()));
   setInterval(() => {
     gerente.recalcular(); // 3 min sem ver e 90 s sem sinal
     enviar('uso', usoAgora());
+    vigia.conferir();
   }, 5000);
   setInterval(montarMenu, 60000);
   criarJanela();
+  // Só em demo, para testar o diagnóstico sem clicar: ATLAS_DEMO_TRAVAR=<ms> prende a tela em
+  // JavaScript nesse tempo; ATLAS_DEMO_RECARREGAR=<ms> faz o ⌘⇧R nesse tempo.
+  if (demo) {
+    const ms = (v) => (/^\d+$/.test(v || '') ? Number(v) : null);
+    const travar = ms(process.env.ATLAS_DEMO_TRAVAR);
+    const recarregar = ms(process.env.ATLAS_DEMO_RECARREGAR);
+    if (travar != null) setTimeout(() => janela.webContents.executeJavaScript('for(;;){}').catch(() => {}), travar);
+    if (recarregar != null) setTimeout(() => recarregarTela('teste do demo'), recarregar);
+  }
 });
 
 // SIGTERM (o atualizar.sh fecha o Atlas assim) passa pelo mesmo caminho do botão fechar:
@@ -474,4 +596,7 @@ process.on('SIGTERM', () => {
 
 // Janela única: fechou a janela, encerra os ptys e sai.
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => gerente.encerrarTudo());
+app.on('will-quit', () => {
+  diag.registrar('Atlas fechado');
+  gerente.encerrarTudo();
+});

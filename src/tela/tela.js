@@ -2,7 +2,7 @@
 'use strict';
 
 const { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, textoSalvar,
-  caixaDoClaude, numerosDeImagem, ligarMiniaturas, ehImagem, AUSENCIA } = window.AtlasUtil;
+  caixaDoClaude, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, AUSENCIA } = window.AtlasUtil;
 const { limparTitulo } = window.AtlasNome;
 const ponte = window.atlas; // "atlas" já é global (contextBridge)
 const $ = (id) => document.getElementById(id);
@@ -150,25 +150,12 @@ ponte.aoDados((id, dados) => {
 // "Transcribing…" transcrevendo. 🔴 São textos do claude 2.1.330: se mudarem numa versão nova,
 // o botão para de ficar vermelho (a voz segue funcionando).
 const botaoMicrofone = $('botao-microfone');
-const GRAVANDO = /REC\s*·\s*tap to send/;
-const TRANSCREVENDO = /Transcribing…/;
 const MS_ENTRE_TOQUES = 400; // ⌘D segurado e clique duplo: um toque só
 let estadoMicrofone = 'parado'; // 'parado' | 'gravando' | 'transcrevendo'
 let ultimoToque = 0;
 let quadroGravando = 0;
 
-function lerMicrofone(t) {
-  const b = t.term.buffer.active;
-  // A tela inteira: em sessão curta o rodapé fica no meio dela, não nas últimas linhas.
-  for (let i = b.baseY; i < b.baseY + t.term.rows; i++) {
-    const linha = b.getLine(i);
-    if (!linha) continue;
-    const texto = linha.translateToString(true);
-    if (GRAVANDO.test(texto)) return 'gravando';
-    if (TRANSCREVENDO.test(texto)) return 'transcrevendo';
-  }
-  return 'parado';
-}
+const lerMicrofone = (t) => estadoDoMicrofone(linhasDaTela(t));
 
 function conferirGravando() {
   if (quadroGravando) return;
@@ -194,13 +181,121 @@ function tocarMicrofone() {
   const agora = Date.now();
   if (agora - ultimoToque < MS_ENTRE_TOQUES) return;
   ultimoToque = agora;
-  ponte.microfone();
+  if (selecionadaId) voz.tocou(selecionadaId);
+  ponte.microfone(selecionadaId);
   const t = terminais.get(selecionadaId);
   if (t) t.term.focus();
 }
 botaoMicrofone.addEventListener('mousedown', (ev) => ev.preventDefault()); // não tira o foco do terminal
 botaoMicrofone.addEventListener('click', tocarMicrofone);
 ponte.aoMicrofone(tocarMicrofone);
+
+// Caps Lock: luz acesa grava na sessão da frente, apagada para e envia (regras em voz.js).
+const voz = criarVoz({
+  estado: (id) => { const t = terminais.get(id); return t ? lerMicrofone(t) : 'parado'; },
+  comecar: (id) => (id === selecionadaId && !pagina ? ponte.microfone(id) : false),
+  parar: (id, visto) => ponte.pararVoz(id, visto),
+  cancelar: (id) => ponte.cancelarVoz(id),
+});
+setInterval(() => { if (voz.ativa()) voz.tique(); }, 100);
+// Enquanto a sessão da frente grava, o Jarvis não fala (a voz dele entraria no microfone). O
+// aviso se repete: se o Atlas cair gravando, ele vence sozinho.
+let avisoGravando = 0;
+setInterval(() => {
+  const t = terminais.get(selecionadaId);
+  const gravando = Boolean(t) && lerMicrofone(t) === 'gravando';
+  if (gravando ? Date.now() - avisoGravando > 5000 : avisoGravando) {
+    avisoGravando = gravando ? Date.now() : 0;
+    ponte.avisarGravando(gravando);
+  }
+}, 250);
+let capsAceso = false;
+function aoCaps(ev) {
+  const aceso = ev.getModifierState('CapsLock');
+  const mudou = aceso !== capsAceso;
+  capsAceso = aceso;
+  if (ev.key === 'CapsLock') {
+    if (mudou) voz.caps(aceso, pagina || editando ? null : selecionadaId);
+    if (!pagina && !editando) focarTerminal();
+  } else if (mudou && !aceso) {
+    voz.caps(false, null); // apagada com outro app na frente, se o vigia não avisou
+  }
+}
+for (const tipo of ['keydown', 'keyup', 'mousedown']) window.addEventListener(tipo, aoCaps, true);
+// Com outro app na frente a gravação segue (dá para falar mexendo no navegador), e
+// apagar a luz em qualquer app envia.
+window.addEventListener('blur', () => { if (capsAceso && voz.ativa()) ponte.vigiarCaps(true); });
+window.addEventListener('focus', () => ponte.vigiarCaps(false));
+ponte.aoCapsApagado(() => {
+  if (!capsAceso) return;
+  capsAceso = false;
+  voz.caps(false, null);
+});
+
+// Onda sonora do Jarvis: com o modo ligado, pontinhos; falando, cada barra é o volume real da
+// voz, entrando pela direita e andando para a esquerda. Só anima durante a fala.
+const onda = $('onda');
+const ONDA = { barras: 36, largura: 2, passo: 5, minimo: 2, atraso: 120 }; // atraso: o som sai um pouco depois
+const semMovimento = window.matchMedia('(prefers-reduced-motion: reduce)');
+let ondaFala = null;
+let ondaForca = 0; // 0 parada, 1 falando: sobe e desce suave
+let ondaQuadro = 0;
+let ondaAntes = 0;
+
+// Volume no ponto p (em passos), entre dois valores vizinhos; fora da fala, 0.
+function nivelEm(niveis, p) {
+  const i = Math.floor(p);
+  const a = niveis[i] || 0;
+  return a + ((niveis[i + 1] || 0) - a) * (p - i);
+}
+
+function desenharOnda(agora) {
+  ondaQuadro = 0;
+  const { clientWidth: w, clientHeight: h } = onda;
+  if (onda.hidden || !w) return;
+  const fala = ondaFala;
+  const pos = fala ? (Date.now() - fala.t - ONDA.atraso) / fala.passo : 0;
+  const falando = Boolean(fala) && !fala.acabou && pos < fala.niveis.length;
+  const dt = Math.min(50, agora - ondaAntes);
+  ondaAntes = agora;
+  const parado = semMovimento.matches;
+  ondaForca = parado ? Number(falando) : Math.min(1, Math.max(0, ondaForca + (falando ? dt : -dt) / 220));
+  const dpr = window.devicePixelRatio || 1;
+  if (onda.width !== Math.round(w * dpr) || onda.height !== Math.round(h * dpr)) {
+    onda.width = Math.round(w * dpr);
+    onda.height = Math.round(h * dpr);
+  }
+  const c = onda.getContext('2d');
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  c.fillStyle = getComputedStyle(onda).color;
+  for (let i = 0; i < ONDA.barras; i++) {
+    // Com movimento reduzido, um desenho fixo da própria fala.
+    const n = !fala ? 0 : parado ? nivelEm(fala.niveis, i) : nivelEm(fala.niveis, pos - (ONDA.barras - 1 - i));
+    const alto = ONDA.minimo + (h - ONDA.minimo) * n ** 0.85 * ondaForca;
+    // As mais antigas, à esquerda, somem aos poucos.
+    c.globalAlpha = (0.45 + 0.55 * ondaForca) * Math.min(1, (i + 2) / 14);
+    c.beginPath();
+    c.roundRect(i * ONDA.passo, (h - alto) / 2, ONDA.largura, alto, ONDA.largura / 2);
+    c.fill();
+  }
+  onda.setAttribute('aria-label', falando ? 'Jarvis falando' : 'Jarvis ligado');
+  if (falando || ondaForca > 0) ondaQuadro = requestAnimationFrame(desenharOnda);
+  else ondaFala = null;
+}
+
+function mudarOnda({ ligado, fala }) {
+  onda.hidden = !ligado;
+  if (fala) ondaFala = fala;
+  else if (ondaFala) ondaFala.acabou = true;
+  if (!ligado) { ondaFala = null; ondaForca = 0; }
+  else if (!ondaQuadro) {
+    ondaAntes = performance.now();
+    ondaQuadro = requestAnimationFrame(desenharOnda);
+  }
+}
+ponte.aoOndaJarvis(mudarOnda);
+ponte.ondaJarvis().then(mudarOnda).catch((err) => console.error('onda:', err));
 
 // Miniaturas das imagens coladas: faixa logo acima da caixa do claude na sessão selecionada.
 // A caixa diz quais "[Image #N]" estão no pedido; cada número novo pega a imagem colada (⌃V,
@@ -325,6 +420,7 @@ $('terminais').addEventListener('paste', (ev) => {
 
 function selecionar(id) {
   if (!terminais.has(id)) return;
+  if (selecionadaId && selecionadaId !== id) voz.saiu(selecionadaId); // o microfone não fica aberto atrás
   selecionadaId = id;
   abrirBlocoDe(id);
   for (const [tid, t] of terminais) t.el.classList.toggle('tela-terminal--ativo', tid === id);
@@ -558,8 +654,32 @@ ponte.aoCartoes((lista) => {
     cartoes = lista;
     sincronizar();
     desenhar();
+    avisarPronta();
   }).catch((err) => console.error('atualizar cartões:', err));
 });
+
+// Primeira lista com os terminais criados: avisa o main (depois de recarregar a tela, ele manda
+// cada claude redesenhar). Espera um quadro para os terminais já terem medido o tamanho.
+let prontaAvisada = false;
+function avisarPronta() {
+  if (prontaAvisada) return;
+  prontaAvisada = true;
+  requestAnimationFrame(() => ponte.telaPronta().catch((err) => console.error('telaPronta:', err)));
+}
+
+// Sinal de vida para o diagnóstico: a cada 2 s, com a hora do último clique, da última tecla e
+// onde caiu o último clique. Se a janela parar de aceitar clique, o log diz se a tela estava
+// presa (sem sinal) ou viva sem receber o clique.
+const ultimos = { clique: null, tecla: null, alvo: '' };
+const descrever = (alvo) => {
+  if (!(alvo instanceof Element)) return '';
+  const classe = typeof alvo.className === 'string' ? alvo.className.trim().split(/\s+/)[0] : '';
+  return (alvo.tagName.toLowerCase() + (alvo.id ? '#' + alvo.id : '') + (classe ? '.' + classe : '')).slice(0, 80);
+};
+window.addEventListener('mousedown', (ev) => { ultimos.clique = Date.now(); ultimos.alvo = descrever(ev.target); }, true);
+window.addEventListener('keydown', () => { ultimos.tecla = Date.now(); }, true);
+setInterval(() => ponte.pulso({ ...ultimos }), 2000);
+ponte.pulso({ ...ultimos });
 
 // Uso do plano (vem do main a cada 5 s, junto com o timer dos cartões)
 
@@ -749,6 +869,7 @@ const TITULOS_PAGINA = { configuracoes: 'Configurações', estatisticas: 'Estat�
 function abrirPagina(nome) {
   if (!TITULOS_PAGINA[nome]) return;
   if (editando) terminarRenomear(true);
+  if (selecionadaId) voz.saiu(selecionadaId);
   pagina = nome;
   esconderMiniaturas();
   // O gerente passa a avisar e a não marcar como vista a sessão escondida atrás da página.
@@ -814,6 +935,7 @@ const ATALHOS = [
     [['⌘⇧T'], 'Reabrir a última sessão fechada'],
   ]],
   ['Páginas', [
+    [['Caps Lock'], 'Microfone: luz acesa grava, apagada envia'],
     [['⌘,'], 'Configurações'],
     [['⌘⇧E'], 'Estatísticas'],
     [['esc'], 'Voltar ao terminal'],
@@ -1013,6 +1135,33 @@ function secaoClassificacao(cfg) {
   return s;
 }
 
+function secaoUso(cfg) {
+  const s = secao('Uso do plano');
+  const linha = el('div', 'opcao');
+  const textos = el('div', 'opcao__textos');
+  textos.append(
+    el('span', 'opcao__rotulo', 'Mostrar o limite de 5 horas'),
+    el('span', 'opcao__texto', 'Desligado, a coluna mostra só a barra da semana.'),
+  );
+  const chave = el('button', 'chave');
+  chave.type = 'button';
+  chave.setAttribute('role', 'switch');
+  chave.setAttribute('aria-label', 'Mostrar o limite de 5 horas');
+  const erro = el('p', 'grupo__erro');
+  erro.setAttribute('role', 'alert');
+  let ligado = !cfg || cfg.mostrarCincoHoras !== false;
+  const pintar = () => chave.setAttribute('aria-checked', String(ligado));
+  pintar();
+  chave.addEventListener('click', async () => {
+    const r = await ponte.definirConfig({ mostrarCincoHoras: !ligado }).catch(() => null);
+    if (r && r.ok) { ligado = !ligado; pintar(); erro.textContent = ''; }
+    else erro.textContent = 'Não deu para salvar. Tente de novo.';
+  });
+  linha.append(textos, chave);
+  s.append(linha, erro);
+  return s;
+}
+
 function secaoTamanhoTexto(cfg) {
   const s = secao('Tamanho do texto');
   const linha = el('div', 'opcao');
@@ -1052,8 +1201,8 @@ function secaoJarvis(estado) {
   const linha = el('div', 'opcao');
   const textos = el('div', 'opcao__textos');
   textos.append(
-    el('span', 'opcao__rotulo', 'Ler as respostas em voz alta'),
-    el('span', 'opcao__texto', 'O Mac lê em voz alta o começo de cada resposta do Claude.'),
+    el('span', 'opcao__rotulo', 'Conversar por voz'),
+    el('span', 'opcao__texto', 'O Claude responde curto e em voz alta, e comenta enquanto trabalha. Só fala a sessão aberta na frente. Tocar no microfone interrompe a fala.'),
   );
   if (estado && estado.voz) textos.append(el('span', 'opcao__texto', `Voz: ${estado.voz}`));
   const chave = el('button', 'chave');
@@ -1081,7 +1230,7 @@ async function desenharConfiguracoes() {
   if (vez !== vezPagina || pagina !== 'configuracoes') return;
   const corpo = $('pagina-corpo');
   const rolagem = corpo.scrollTop;
-  corpo.replaceChildren(secaoAtalhos(), secaoGrupos(lista), secaoClassificacao(cfg), secaoTamanhoTexto(cfg), secaoJarvis(jarvis));
+  corpo.replaceChildren(secaoAtalhos(), secaoGrupos(lista), secaoClassificacao(cfg), secaoUso(cfg), secaoTamanhoTexto(cfg), secaoJarvis(jarvis));
   corpo.scrollTop = rolagem;
 }
 

@@ -108,6 +108,18 @@
     return { topo, base, texto: linhas.slice(topo + 1, base).join(' ') };
   }
 
+  // Microfone do claude pelo rodapé: só vale abaixo da última régua (a base da caixa), ou nas
+  // últimas linhas escritas se não há régua. O mesmo texto no meio da conversa não é gravação.
+  const GRAVANDO = /REC\s*·\s*tap to send/;
+  const TRANSCREVENDO = /Transcribing…/;
+  function estadoDoMicrofone(linhas) {
+    let base = -1;
+    for (let i = linhas.length - 1; i >= 0 && base < 0; i--) if (REGUA.test(String(linhas[i] || '').trim())) base = i;
+    const rodape = linhas.slice(base + 1).filter((l) => String(l || '').trim()).slice(-5);
+    if (rodape.some((l) => GRAVANDO.test(l))) return 'gravando';
+    return rodape.some((l) => TRANSCREVENDO.test(l)) ? 'transcrevendo' : 'parado';
+  }
+
   function numerosDeImagem(texto) {
     const out = new Set();
     for (const m of String(texto).matchAll(/\[Image\s+#(\d+)\]/g)) out.add(Number(m[1]));
@@ -149,7 +161,7 @@
   const ehImagem = (caminho) => /\.(png|jpe?g|gif|webp)$/i.test(String(caminho));
 
   const api = { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, textoSalvar,
-    caixaDoClaude, numerosDeImagem, ligarMiniaturas, ehImagem, VALIDADE_COLADA, AUSENCIA };
+    caixaDoClaude, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, VALIDADE_COLADA, AUSENCIA };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.AtlasUtil = api;
 })(globalThis);

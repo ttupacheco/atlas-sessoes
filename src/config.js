@@ -10,7 +10,7 @@ const FONTE_MAX = 24;
 const FONTE_PADRAO = 13;
 const tamanhoFonteValido = (v) => Number.isInteger(v) && v >= FONTE_MIN && v <= FONTE_MAX;
 
-const padrao = () => ({ classificar: true, tamanhoFonte: FONTE_PADRAO });
+const padrao = () => ({ classificar: true, tamanhoFonte: FONTE_PADRAO, mostrarCincoHoras: true });
 
 function carregarConfig(caminho = CONFIG_PADRAO) {
   const dados = lerJson(caminho);
@@ -22,6 +22,7 @@ function carregarConfig(caminho = CONFIG_PADRAO) {
   return {
     classificar: typeof dados.classificar === 'boolean' ? dados.classificar : true,
     tamanhoFonte: tamanhoFonteValido(dados.tamanhoFonte) ? dados.tamanhoFonte : FONTE_PADRAO,
+    mostrarCincoHoras: dados.mostrarCincoHoras !== false,
   };
 }
 
@@ -29,6 +30,7 @@ function salvarConfig(caminho, cfg) {
   gravarJson(caminho, {
     classificar: cfg.classificar !== false,
     tamanhoFonte: tamanhoFonteValido(cfg.tamanhoFonte) ? cfg.tamanhoFonte : FONTE_PADRAO,
+    mostrarCincoHoras: cfg.mostrarCincoHoras !== false,
   });
 }
 

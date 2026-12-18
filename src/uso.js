@@ -58,7 +58,8 @@ function textoReset(resetsAt, agora) {
 // Faixas da status line: até 59% normal, 60 a 84% atenção (amarelo), 85% ou mais alerta (vermelho).
 // Sem dado: dado velho (6 h), janela que já resetou (a porcentagem gravada não vale mais) ou,
 // sem resets_at, dado mais velho que a própria janela (5 h; a semana fica com as 6 h).
-function paraTela(uso, agora) {
+// mostrarCincoHoras false (Configurações): só a linha da semana.
+function paraTela(uso, agora, { mostrarCincoHoras = true } = {}) {
   const linha = (rotulo, j, validade) => {
     const vencida = j && (j.resetaEm != null
       ? j.resetaEm <= agora
@@ -68,7 +69,8 @@ function paraTela(uso, agora) {
     const faixa = pct >= 85 ? 'alerta' : pct >= 60 ? 'atencao' : 'normal';
     return { rotulo, pct, faixa, reset: textoReset(j.resetaEm, agora) };
   };
-  return [linha('5 h', uso.cincoHoras, CINCO_HORAS), linha('Semana', uso.semana, SEIS_HORAS)];
+  const semana = linha('Semana', uso.semana, SEIS_HORAS);
+  return mostrarCincoHoras ? [linha('5 h', uso.cincoHoras, CINCO_HORAS), semana] : [semana];
 }
 
 module.exports = { lerUso, textoReset, paraTela };

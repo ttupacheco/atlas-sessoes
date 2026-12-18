@@ -8,6 +8,7 @@
 //                                (inclui o liga/desliga do Modo Jarvis, numa pasta temporária,
 //                                 e o tamanho do texto: ⌘+ vai a 14 com resize no pty, ⌘0 volta a 13)
 //   ATLAS_DEMO_USO=<uso.json>    uso do plano lido deste arquivo (sem ele: um falso, 5 h a 42% e semana a 87%)
+//   ATLAS_DEMO_FALA=<fala.json>  Jarvis ligado e falando com estes níveis, a partir da captura
 const { app, clipboard, Menu } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -241,6 +242,12 @@ function preparar() {
     } else if (process.env.ATLAS_CAPTURA) {
       setTimeout(async () => {
         try {
+          if (process.env.ATLAS_DEMO_FALA) {
+            fs.writeFileSync(path.join(pastaJarvis, 'ligado'), '');
+            const fala = JSON.parse(fs.readFileSync(process.env.ATLAS_DEMO_FALA, 'utf8'));
+            fs.writeFileSync(path.join(pastaJarvis, 'fala.json'), JSON.stringify({ ...fala, t: Date.now() - 2500 }));
+            await espera(400);
+          }
           if (process.env.ATLAS_DEMO_JS) await janela.webContents.executeJavaScript(process.env.ATLAS_DEMO_JS);
           await espera(500);
           const img = await janela.webContents.capturePage();
@@ -287,6 +294,37 @@ async function autoteste(janela, { gerente, recebido, redimensionados, saidas, c
   await espera(200);
   r.pty = JSON.stringify(recebido[r.selecionadaInicial]);
   r.coladoComBracketedPaste = recebido[r.selecionadaInicial].includes('\x1b[200~' + longo + '\x1b[201~');
+
+  // Caps Lock: acende grava, apaga envia; trocar de sessão cancela só a que gravava.
+  const caps = (aceso) => js(`window.dispatchEvent(new KeyboardEvent('${aceso ? 'keydown' : 'keyup'}', { key: 'CapsLock', modifierCapsLock: ${aceso} }))`);
+  const idVoz = r.selecionadaInicial;
+  const desde = (id, n) => JSON.stringify(recebido[id].slice(n));
+  let marcaVoz = recebido[idVoz].length;
+  await caps(true); await espera(500);
+  saidas[idVoz]('\r\n● REC · tap to send'); await espera(300);
+  await caps(false); await espera(300);
+  saidas[idVoz]('\x1b[2K'); await espera(1000);
+  r.capsGravouEEnviou = desde(idVoz, marcaVoz);
+  // Outro app na frente: o aviso do vigia envia sem tecla nem foco.
+  marcaVoz = recebido[idVoz].length;
+  await caps(true); await espera(500);
+  saidas[idVoz]('● REC · tap to send'); await espera(300);
+  wc.send('capsApagado'); await espera(300);
+  saidas[idVoz]('\x1b[2K'); await espera(1000);
+  r.capsForaEnviou = desde(idVoz, marcaVoz);
+  await caps(false); await espera(200);
+  r.capsForaNaoRepetiu = desde(idVoz, marcaVoz);
+  marcaVoz = recebido[idVoz].length;
+  const outra = await js('ordemVisual.find((id) => id !== selecionadaId)');
+  const marcaOutra = (recebido[outra] || '').length;
+  await caps(true); await espera(500);
+  saidas[idVoz]('● REC · tap to send'); await espera(300);
+  await js(`selecionar('${outra}')`); await espera(300);
+  saidas[idVoz]('\x1b[2K'); await espera(200);
+  await caps(false); await espera(500);
+  r.capsTrocaCancelou = desde(idVoz, marcaVoz);
+  r.capsOutraNaoRecebeuNada = (recebido[outra] || '').length === marcaOutra;
+  await js(`selecionar('${idVoz}')`); await espera(100);
 
   await tecla('2', ['meta']);
   r.depoisDeCmd2 = await js('selecionadaId');
@@ -367,6 +405,18 @@ async function autoteste(janela, { gerente, recebido, redimensionados, saidas, c
   wc.send('abrirPagina', 'configuracoes');
   await espera(400);
   r.paginaConfiguracoes = await js('pagina + " " + document.querySelectorAll(".atalhos tr").length + " linhas, " + document.querySelectorAll(".grupos .grupo").length + " grupos"');
+  // Limite de 5 h: a chave esconde e devolve a linha na hora.
+  const usoRotulos = () => js('[...document.querySelectorAll("#uso .uso__rotulo")].map((e) => e.textContent).join(",")');
+  const cliqueUso = () => js('document.querySelector(\'.chave[aria-label="Mostrar o limite de 5 horas"]\').click()');
+  r.usoAntes = await usoRotulos();
+  await cliqueUso(); await espera(200);
+  r.usoSemCincoHoras = await usoRotulos();
+  await cliqueUso(); await espera(200);
+  r.usoDeVolta = await usoRotulos();
+
+  // Sessão da frente gravada para o Jarvis.
+  r.jarvisFrenteEhASelecionada = fs.readFileSync(path.join(pastaJarvis, 'frente'), 'utf8') === (gerente.listar().find((c) => c.selecionada) || {}).id;
+
   // Modo Jarvis: clique na chave liga e desliga o arquivo na pasta temporária.
   const jChave = 'document.querySelector(\'.chave[aria-label="Modo Jarvis"]\')';
   const jArq = path.join(pastaJarvis, 'ligado');
@@ -374,9 +424,24 @@ async function autoteste(janela, { gerente, recebido, redimensionados, saidas, c
   r.jarvisVoz = await js('[...document.querySelectorAll(".opcao__texto")].map((e) => e.textContent).find((t) => t.startsWith("Voz:"))');
   await js(`${jChave}.click()`);
   await espera(200);
+  const jOnda = () => js('document.querySelector("#onda").hidden ? "escondida" : document.querySelector("#onda").getAttribute("aria-label")');
+  const jFala = path.join(pastaJarvis, 'fala.json');
+  await espera(300);
+  r.ondaLigada = await jOnda();
+  fs.writeFileSync(jFala, JSON.stringify({ t: Date.now(), passo: 50, niveis: Array(200).fill(0.5) }));
+  await espera(400);
+  r.ondaFalando = await jOnda();
+  // Janela coberta por outra: o macOS pausa a animação e a linha acima fica "Jarvis ligado".
+  r.janelaVisivel = await js('document.visibilityState');
+  fs.rmSync(jFala);
+  await espera(600);
+  r.ondaDepoisDaFala = await jOnda();
+  r.ondaParouDeAnimar = await js('ondaQuadro === 0');
   r.jarvisLigou = await js(`${jChave}.getAttribute('aria-checked')`) + ' ' + fs.existsSync(jArq);
   await js(`${jChave}.click()`);
   await espera(200);
+  await espera(300);
+  r.ondaDesligada = await jOnda();
   r.jarvisDesligou = await js(`${jChave}.getAttribute('aria-checked')`) + ' ' + fs.existsSync(jArq);
   const atras = await js('selecionadaId');
   const antesPagina = recebido[atras].length;

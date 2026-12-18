@@ -1006,11 +1006,11 @@ test('classificar: sem resposta, tenta mais uma vez quando o nome muda; desligad
   assert.equal(cartao(a).grupoId, null);
 
   // Configuração desligada: nenhuma chamada.
-  assert.deepEqual(g.lerConfig(), { classificar: true, tamanhoFonte: 13 });
+  assert.deepEqual(g.lerConfig(), { classificar: true, tamanhoFonte: 13, mostrarCincoHoras: true });
   g.definirConfig({ classificar: false });
-  assert.deepEqual(g.lerConfig(), { classificar: false, tamanhoFonte: 13 });
+  assert.deepEqual(g.lerConfig(), { classificar: false, tamanhoFonte: 13, mostrarCincoHoras: true });
   g.definirConfig({ tamanhoFonte: 16 });
-  assert.deepEqual(g.lerConfig(), { classificar: false, tamanhoFonte: 16 }, 'campo ausente mantém o outro');
+  assert.deepEqual(g.lerConfig(), { classificar: false, tamanhoFonte: 16, mostrarCincoHoras: true }, 'campo ausente mantém o outro');
   assert.throws(() => g.definirConfig({ tamanhoFonte: 25 }));
   assert.equal(g.lerConfig().tamanhoFonte, 16);
   g.definirConfig({ classificar: true, tamanhoFonte: 13 });
@@ -2093,4 +2093,68 @@ test('voz pela barra de espaço do teclado conta igual ao botão', () => {
   evento(id, { t: relogio.t, tipo: 'stop', session_id: UA });
   g.salvarEFechar(id);
   assert.deepEqual(ptys[0].escrito.slice(-2), ['/salvar', '\r']);
+});
+
+test('redesenharTodas: uma coluna a menos e de volta, só em quem tem tamanho; reenviar manda a lista', () => {
+  const adiados = [];
+  const { g, ptys, emitidos } = montar({ adiar: (fn, ms) => adiados.push([fn, ms]) });
+  const a = g.nova('/x/a');
+  g.nova('/x/b'); // sem tamanho conhecido: fica como está
+  g.redimensionar(a, 120, 40);
+  const tamanhos = [];
+  const original = ptys[0].redimensionar;
+  ptys[0].redimensionar = (c, r) => { tamanhos.push([c, r]); original(c, r); };
+  assert.equal(g.redesenharTodas(), 1);
+  assert.deepEqual(tamanhos, [[119, 40]]);
+  const meus = adiados.filter(([, ms]) => ms === 150);
+  assert.equal(meus.length, 1);
+  meus[0][0]();
+  assert.deepEqual(tamanhos, [[119, 40], [120, 40]]);
+  const antes = emitidos.length;
+  g.reenviar();
+  assert.equal(emitidos.length, antes + 1);
+});
+
+test('definirConfig: mostrarCincoHoras é salvo e não se perde ao mudar outra opção', () => {
+  const { g } = montar();
+  g.definirConfig({ mostrarCincoHoras: false });
+  g.definirConfig({ tamanhoFonte: 15 });
+  assert.equal(g.lerConfig().mostrarCincoHoras, false);
+});
+
+test('aoVoz: o toque do microfone cala o Jarvis; espaço no meio de um texto não', () => {
+  let calou = 0;
+  const m = montar({ ...adiarNaHora, aoVoz: () => { calou++; } });
+  const id = sessaoComPedido(m);
+  m.relogio.t += 10;
+  m.evento(id, { t: m.relogio.t, tipo: 'stop', session_id: UA });
+  m.g.selecionar(id);
+  m.g.escrever(id, 'oi');
+  m.g.escrever(id, ' ');
+  assert.equal(calou, 0);
+  m.g.escrever(id, '\x15'); // ⌃U: caixa vazia
+  assert.equal(m.g.microfone(), true);
+  assert.equal(calou, 1);
+});
+
+test('pararVoz e cancelarVoz agem na sessão pedida, mesmo fora da frente; diálogo bloqueia', () => {
+  const m = montar(adiarNaHora);
+  const { g, relogio, evento, ptys } = m;
+  const a = sessaoComPedido(m);
+  relogio.t += 10;
+  evento(a, { t: relogio.t, tipo: 'stop', session_id: UA });
+  g.selecionar(a);
+  assert.equal(g.pararVoz(a, false), false, 'nenhuma voz começou: o espaço iria ao texto');
+  assert.equal(g.microfone(), true);
+  const b = g.nova();
+  g.selecionar(typeof b === 'string' ? b : b.id);
+  assert.equal(g.cancelarVoz(a), true);
+  assert.deepEqual(ptys[0].escrito, [' ', '\x1b']);
+  assert.deepEqual(ptys[1].escrito, [], 'a outra sessão não recebe nada');
+  assert.equal(g.pararVoz(a, false), false, 'cancelada: não há o que parar');
+  assert.equal(g.pararVoz(a, true), true);
+  relogio.t += 10;
+  evento(a, { t: relogio.t, tipo: 'permissao', ferramenta: 'Bash' });
+  assert.equal(g.pararVoz(a, true), false);
+  assert.equal(g.cancelarVoz(a), false);
 });

@@ -65,7 +65,7 @@ function textoConfirmacao(n) {
 function criarGerente(opcoes) {
   const {
     abrirPty, agora = Date.now, pastaEventos, arquivoLista, paleta = PALETA,
-    aoCartoes = () => {}, aoDados = () => {}, aoRetomar = () => {}, casa = os.homedir(),
+    aoCartoes = () => {}, aoDados = () => {}, aoRetomar = () => {}, aoVoz = () => {}, casa = os.homedir(),
     pastaProjetos = path.join(os.homedir(), '.claude', 'projects'),
     aoAvisar = () => {}, aoFechadas = () => {}, classificar = () => Promise.resolve(null),
     adiar = (fn, ms) => setTimeout(fn, ms),
@@ -732,12 +732,37 @@ function criarGerente(opcoes) {
   // para gravar, toca de novo para parar e enviar). Não age com página por cima, sem o claude
   // pronto (diálogo, abrindo, encerrada: o espaço responderia a ele) nem com o /salvar do Atlas
   // na caixa. Devolve se mandou.
-  function microfone() {
+  function microfone(id = selecionada) {
+    if (id !== selecionada) return false; // a seleção mudou entre a tela e aqui
     const s = sessao(selecionada);
     const r = rt.get(selecionada);
     if (!s || !r || !r.pty || !r.processoVivo || paginaAberta) return false;
     if (dialogoNaTela(s) || r.salvando || r.enterPendente) return false;
     escrever(selecionada, ' ');
+    return true;
+  }
+
+  // Fecha a gravação da sessão `id`, mesmo que ela já não esteja na frente: o toque envia.
+  // visto = a tela dela mostra a gravação; sem isso, só se a voz começou de caixa vazia (senão
+  // o espaço entraria no texto).
+  function pararVoz(id, visto) {
+    const s = sessao(id);
+    const r = rt.get(id);
+    if (!s || !r || !r.pty || !r.processoVivo || dialogoNaTela(s) || r.salvando || r.enterPendente) return false;
+    if (!visto && !r.voz) return false;
+    escrever(id, ESPACO_VOZ);
+    return true;
+  }
+
+  // Esc durante a gravação: o claude fecha o microfone, joga a fala fora e devolve a caixa como
+  // estava, sem interromper a resposta. Só chamar com a gravação na tela: fora dela o Esc
+  // interromperia o claude.
+  function cancelarVoz(id) {
+    const s = sessao(id);
+    const r = rt.get(id);
+    if (!s || !r || !r.pty || !r.processoVivo || dialogoNaTela(s)) return false;
+    r.pty.escrever('\x1b');
+    if (r.voz) { r.voz = false; r.caixa = 0; }
     return true;
   }
 
@@ -758,6 +783,8 @@ function criarGerente(opcoes) {
       // caso). Enquanto grava, o claude põe a fala na caixa; com menos de 3 palavras ela fica lá
       // sem enviar. Então a caixa fica desconhecida até o pedido chegar pelo hook (reler) ou
       // até Enter, ⌃C ou ⌃U: o lado seguro, nunca 0 com texto dentro.
+      // Conta desconhecida com espaço sozinho também pode ser a voz: calar a mais não faz mal.
+      if (texto === ESPACO_VOZ && (r.caixa === 0 || r.caixa == null)) aoVoz();
       if (texto === ESPACO_VOZ && r.caixa === 0) {
         r.voz = true;
         r.caixa = null;
@@ -789,6 +816,26 @@ function criarGerente(opcoes) {
     if (!r || !Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) return;
     r.tamanho = [cols, rows];
     if (r.pty) r.pty.redimensionar(cols, rows);
+  }
+
+  // Tela recarregada (menu Recarregar a tela): os terminais dela nascem vazios. Uma coluna a
+  // menos e de volta faz cada claude redesenhar a conversa (mudança de largura). Sem tamanho
+  // conhecido ou já encerrada: fica como está. Devolve quantas sessões foram redesenhadas.
+  function redesenharTodas() {
+    let n = 0;
+    for (const r of rt.values()) {
+      if (!r.pty || !r.tamanho || r.tamanho[0] < 2) continue;
+      const pty = r.pty;
+      const [cols, rows] = r.tamanho;
+      pty.redimensionar(cols - 1, rows);
+      adiar(() => {
+        if (r.pty !== pty) return;
+        const [c, l] = r.tamanho || [cols, rows];
+        pty.redimensionar(c, l);
+      }, 150);
+      n++;
+    }
+    return n;
   }
 
   function restaurar() {
@@ -988,14 +1035,15 @@ function criarGerente(opcoes) {
     const novo = {
       classificar: cfg && cfg.classificar !== undefined ? cfg.classificar !== false : config.classificar,
       tamanhoFonte: cfg && cfg.tamanhoFonte !== undefined ? cfg.tamanhoFonte : (config.tamanhoFonte || FONTE_PADRAO),
+      mostrarCincoHoras: cfg && cfg.mostrarCincoHoras !== undefined ? cfg.mostrarCincoHoras !== false : config.mostrarCincoHoras !== false,
     };
     salvarConfig(caminhoConfig, novo);
     config = novo;
   }
 
   return {
-    listar, nova, selecionar, fechar, retomar, recomecar, escrever, microfone, redimensionar, marcarFoco, marcarPagina,
-    restaurar, encerrarTudo, contarAtivas, aoMudarEventos, recalcular, renomear, definirTitulo, trocarCor,
+    listar, nova, selecionar, fechar, retomar, recomecar, escrever, microfone, pararVoz, cancelarVoz, redimensionar, marcarFoco, marcarPagina,
+    restaurar, redesenharTodas, reenviar: () => emitir(), encerrarTudo, contarAtivas, aoMudarEventos, recalcular, renomear, definirTitulo, trocarCor,
     listarGrupos, criarGrupo, renomearGrupo, descreverGrupo, apagarGrupo, moverParaGrupo, listarFechadas, reabrirFechada,
     estatisticas, contarVermelhos, lerConfig, definirConfig,
     salvarEFechar, naoFechar, contarNaoSalvas, contarRascunhos, contarFalhas, salvarTodas, cancelarSair,

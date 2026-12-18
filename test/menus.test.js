@@ -71,7 +71,7 @@ test('menu do app: sem ⌘W, ⌘T, ⌘R nem ⌘1 a ⌘9 (ficam com a tela); só 
   for (const proibido of ['close', 'reload', 'forceReload', 'toggleDevTools']) assert.ok(!papeis.includes(`"${proibido}"`), proibido);
   const editar = modelo.find((m) => m.label === 'Editar').submenu.map((i) => i.role).filter(Boolean);
   assert.deepEqual(editar, ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'], '⌘Z, ⌘X, ⌘C, ⌘V e ⌘A no campo do nome');
-  assert.deepEqual(teclas.sort(), ['CmdOrCtrl+,', 'CmdOrCtrl+D', 'CmdOrCtrl+Shift+E', 'CmdOrCtrl+Shift+T', 'CmdOrCtrl+Plus', 'CmdOrCtrl+=', 'CmdOrCtrl+-', 'CmdOrCtrl+0'].sort());
+  assert.deepEqual(teclas.sort(), ['CmdOrCtrl+,', 'CmdOrCtrl+D', 'CmdOrCtrl+Shift+E', 'CmdOrCtrl+Shift+T', 'CmdOrCtrl+Shift+R', 'CmdOrCtrl+Plus', 'CmdOrCtrl+=', 'CmdOrCtrl+-', 'CmdOrCtrl+0'].sort());
   assert.ok(!papeis.includes('zoomIn') && !papeis.includes('zoomOut') && !papeis.includes('resetZoom'), 'sem os papéis de zoom do Electron');
 });
 

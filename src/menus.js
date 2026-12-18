@@ -67,13 +67,13 @@ function tempoRelativo(ms) {
   return d === 1 ? 'há 1 dia' : `há ${d} dias`;
 }
 
-// Menu do app: o padrão do macOS sem ⌘W (fechar janela) e sem ⌘R (recarregar),
-// que ficam com a tela ou apagariam os terminais. O menu Editar dá ⌘Z, ⌘X, ⌘C, ⌘V e ⌘A
+// Menu do app: o padrão do macOS sem ⌘W (fechar janela) e sem ⌘R (recarregar do Electron),
+// que ficam com a tela ou apagariam os terminais (o ⌘⇧R do Atlas recarrega e manda redesenhar). O menu Editar dá ⌘Z, ⌘X, ⌘C, ⌘V e ⌘A
 // ao campo do nome; no terminal o xterm trata as teclas antes (⌘A seleciona a tela, não
 // manda nada ao claude). ⌘⇧T, ⌘,, ⌘⇧E e ⌘D são do Atlas: o Terminal nunca passa ⌘ ao claude.
 function modeloMenuApp(nome, {
   fechadas = [], agora = Date.now(), reabrir = () => {}, abrirConfiguracoes = () => {}, abrirEstatisticas = () => {}, microfone = () => {},
-  tamanhoFonte = () => FONTE_PADRAO, definirTamanhoFonte = () => {},
+  tamanhoFonte = () => FONTE_PADRAO, definirTamanhoFonte = () => {}, recarregarTela = () => {},
 } = {}) {
   // Cada passo é 1, sempre dentro de 10 a 24 (o main recusa o que sair disso).
   const passo = (d) => () => definirTamanhoFonte(Math.max(FONTE_MIN, Math.min(FONTE_MAX, tamanhoFonte() + d)));
@@ -126,6 +126,9 @@ function modeloMenuApp(nome, {
         { label: 'Aumentar texto (⌘=)', accelerator: 'CmdOrCtrl+=', visible: false, click: passo(1) },
         { label: 'Diminuir texto', accelerator: 'CmdOrCtrl+-', click: passo(-1) },
         { label: 'Tamanho padrão do texto', accelerator: 'CmdOrCtrl+0', click: () => definirTamanhoFonte(FONTE_PADRAO) },
+        { type: 'separator' },
+        // Tela sem aceitar clique: refaz só a tela; as sessões seguem rodando e o claude redesenha.
+        { label: 'Recarregar a tela', accelerator: 'CmdOrCtrl+Shift+R', click: () => recarregarTela() },
       ],
     },
     {

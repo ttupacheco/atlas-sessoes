@@ -8,23 +8,23 @@ const { carregarConfig, salvarConfig, tamanhoFonteValido } = require('../src/con
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-config-'));
 
 test('arquivo ausente: classificar ligado por padrão', () => {
-  assert.deepEqual(carregarConfig(path.join(tmp(), 'config.json')), { classificar: true, tamanhoFonte: 13 });
+  assert.deepEqual(carregarConfig(path.join(tmp(), 'config.json')), { classificar: true, tamanhoFonte: 13, mostrarCincoHoras: true });
 });
 
 test('salvar e carregar', () => {
   const caminho = path.join(tmp(), 'config.json');
   salvarConfig(caminho, { classificar: false, tamanhoFonte: 13 });
-  assert.deepEqual(carregarConfig(caminho), { classificar: false, tamanhoFonte: 13 });
+  assert.deepEqual(carregarConfig(caminho), { classificar: false, tamanhoFonte: 13, mostrarCincoHoras: true });
 });
 
 test('corrompido ou com tipo errado volta ao padrão, guardando o estragado', () => {
   const d = tmp();
   const caminho = path.join(d, 'config.json');
   fs.writeFileSync(caminho, '{quebrado');
-  assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: 13 });
+  assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: 13, mostrarCincoHoras: true });
   assert.equal(fs.readdirSync(d).filter((n) => n.startsWith('config.json.corrompido-')).length, 1);
   fs.writeFileSync(caminho, '{"classificar":"nao"}');
-  assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: 13 });
+  assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: 13, mostrarCincoHoras: true });
 });
 
 test('tamanhoFonte: padrão 13, salvo e carregado de 10 a 24', () => {
@@ -33,7 +33,7 @@ test('tamanhoFonte: padrão 13, salvo e carregado de 10 a 24', () => {
   assert.equal(carregarConfig(caminho).tamanhoFonte, 13, 'config antiga sem o campo');
   for (const n of [10, 17, 24]) {
     salvarConfig(caminho, { classificar: true, tamanhoFonte: n });
-    assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: n });
+    assert.deepEqual(carregarConfig(caminho), { classificar: true, tamanhoFonte: n, mostrarCincoHoras: true });
   }
 });
 
@@ -47,4 +47,12 @@ test('tamanhoFonte inválido volta a 13 ao carregar e ao salvar', () => {
     assert.equal(tamanhoFonteValido(ruim), false, String(ruim));
   }
   assert.equal(tamanhoFonteValido(10) && tamanhoFonteValido(24), true);
+});
+
+test('mostrarCincoHoras: ligado por padrão, false salvo e carregado', () => {
+  const caminho = path.join(tmp(), 'config.json');
+  fs.writeFileSync(caminho, '{"classificar":true}');
+  assert.equal(carregarConfig(caminho).mostrarCincoHoras, true, 'config antiga sem o campo');
+  salvarConfig(caminho, { classificar: true, tamanhoFonte: 13, mostrarCincoHoras: false });
+  assert.equal(carregarConfig(caminho).mostrarCincoHoras, false);
 });

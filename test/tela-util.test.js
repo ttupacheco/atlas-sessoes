@@ -216,3 +216,14 @@ test('miniaturas: primeira colagem da sessão com número antigo já na caixa', 
   est.coladas.push(nova);
   assert.deepEqual(ligarMiniaturas(est, new Set([1, 2]), 1100).lista, [[2, nova]]);
 });
+
+test('estadoDoMicrofone: só o rodapé vale, não o mesmo texto na conversa', () => {
+  const { estadoDoMicrofone } = require('../src/tela/util.js');
+  const r = '─'.repeat(40);
+  const rec = '● REC · tap to send';
+  assert.equal(estadoDoMicrofone(['oi', r, '❯ ', r, '  Opus · ~', rec, '']), 'gravando');
+  assert.equal(estadoDoMicrofone(['oi', r, '❯ ', r, '  Transcribing…']), 'transcrevendo');
+  assert.equal(estadoDoMicrofone([rec, 'Transcribing…', r, '❯ ' + rec, r, '  Opus · ~']), 'parado');
+  assert.equal(estadoDoMicrofone([rec, 'a', 'b', 'c', 'd', 'e']), 'parado');
+  assert.equal(estadoDoMicrofone(['a', rec, '']), 'gravando');
+});
