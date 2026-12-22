@@ -118,13 +118,18 @@ function ambiente(sessao, base = ambienteDoUsuario()) {
   };
 }
 
+// Só nas sessões do Atlas (o Terminal segue com o settings.json): o modo tap recusa gravar com
+// texto ou imagem na caixa, o hold não. Quem segura a tecla é o gerente.
+const VOZ = JSON.stringify({ voice: { enabled: true, mode: 'hold', autoSubmit: true } });
+const comVoz = (argv) => [argv[0], '--settings', VOZ, ...argv.slice(1)];
+
 // cfg = { argv, cols, rows }
 // O spawn segue com `zsh -l -c 'exec claude ...'` (sem -i): o ambiente já vem completo do
 // zsh interativo, e um -i aqui leria o .zshrc a cada sessão (mais lento e com o risco de o
 // .zshrc escrever no terminal antes do claude).
 function abrir(sessao, cfg, aoDados, aoSair) {
   const pty = require('node-pty'); // carregado só aqui: os testes rodam sem o módulo nativo
-  const p = pty.spawn('/bin/zsh', ['-l', '-c', linhaDeComando(cfg.argv)], {
+  const p = pty.spawn('/bin/zsh', ['-l', '-c', linhaDeComando(comVoz(cfg.argv))], {
     name: 'xterm-256color',
     cols: cfg.cols || 100,
     rows: cfg.rows || 30,
@@ -141,6 +146,6 @@ function abrir(sessao, cfg, aoDados, aoSair) {
 }
 
 module.exports = {
-  aspas, linhaDeComando, ambiente, abrir, limpar, lerSaidaDoShell, resolverAmbiente,
+  aspas, linhaDeComando, comVoz, ambiente, abrir, limpar, lerSaidaDoShell, resolverAmbiente,
   prepararAmbiente, ambienteDoUsuario, completarPath, MARCA,
 };

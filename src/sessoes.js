@@ -37,7 +37,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const idValido = (v) => typeof v === 'string' && UUID.test(v);
 
 function comandoClaude(s) {
-  return idValido(s.claudeSessionId) ? ['claude', '--resume', s.claudeSessionId] : ['claude'];
+  if (idValido(s.claudeSessionId)) return ['claude', '--resume', s.claudeSessionId];
+  // Aba do /maestro que ainda não tem conversa: abre já com a tarefa.
+  return typeof s.pedidoInicial === 'string' && s.pedidoInicial ? ['claude', s.pedidoInicial] : ['claude'];
 }
 
 function bemFormada(s) {
@@ -83,6 +85,9 @@ function carregarLista(caminho = SESSOES_PADRAO, paleta = PALETA) {
     classificada: s.classificada === 1 || s.classificada === 2 ? s.classificada : 0,
     // Reaberta com ⌘⇧T sem estar salva (gerente.js): a fase parte de "pedido".
     ...(s.naoSalva === true ? { naoSalva: true } : {}),
+    // Aberta pelo /maestro: a sessão que pediu e, até a conversa começar, a tarefa.
+    ...(typeof s.mae === 'string' && /^[a-z0-9]+$/.test(s.mae) ? { mae: s.mae } : {}),
+    ...(typeof s.mae === 'string' && textoOuNull(s.pedidoInicial) ? { pedidoInicial: s.pedidoInicial } : {}),
   }));
   for (const s of lista) if (!s.cor) s.cor = corMenosUsada(lista, paleta);
   return lista;

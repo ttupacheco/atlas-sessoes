@@ -2,8 +2,10 @@
 """Jarvis em modo conversa (gatilhos do Claude Code).
 
 UserPromptSubmit: cala a fala anterior e entrega ao Claude a instrucao do jeito de falar.
-PreToolUse (em segundo plano): fala a frase que o Claude escreveu antes de usar a ferramenta.
-Stop: fala o comeco da resposta final e a pergunta do fim, se houver.
+MessageDisplay (em segundo plano): o texto chega enquanto o Claude escreve; fala o primeiro
+paragrafo de cada mensagem assim que ele termina, sem esperar o resto da resposta.
+PreToolUse (em segundo plano) e Stop: reserva, falam so o que ainda nao foi dito. O Stop fala
+tambem a pergunta do fim.
 
 So age com ~/.claude/jarvis/ligado. Dentro do Atlas, so fala a sessao aberta na frente
 (o Atlas grava o id dela em ~/.claude/jarvis/frente). Nunca atrapalha o Claude: erro = silencio.
@@ -85,15 +87,29 @@ def fala_do_meio(texto):
 
 
 def fala_final(texto):
+    """(comeco, pergunta do fim), cada um vazio se nao houver."""
     ps = paragrafos(texto)
     if not ps:
-        return ""
+        return "", ""
     fala = cortar(ps[0], MAX_FINAL)
     if len(ps) > 1 and ps[-1].endswith("?"):
         pergunta = re.split(r"(?<=[.!?])\s+", ps[-1])[-1]
         if len(pergunta) <= 200 and pergunta not in fala:
-            fala += " " + pergunta
-    return fala
+            return fala, pergunta
+    return fala, ""
+
+
+def primeiro_pronto(pedacos):
+    """Primeiro paragrafo da mensagem se ja terminou de ser escrito; senao None.
+    pedacos: {"0": [texto, ultimo], ...}; chegam fora de ordem."""
+    texto, i, ultimo = "", 0, False
+    while str(i) in pedacos and not ultimo:
+        parte, ultimo = pedacos[str(i)]
+        texto, i = texto + parte, i + 1
+    fim = len(texto) if ultimo else max((m.end() for m in re.finditer(r"\n[ \t]*\n", texto)), default=0)
+    ps = paragrafos(texto[:fim])
+    # Bloco de codigo ainda aberto: o que vem depois dele e que seria o comeco.
+    return ps[0] if ps and (ultimo or texto[:fim].count("```") % 2 == 0) else None
 
 
 def marca(t):
@@ -142,13 +158,14 @@ def calar():
         pass
 
 
-def dizer(texto, turno, final):
+def dizer(texto, turno, final, troca=False):
+    """troca: tira da fila as frases que ainda nao comecaram (ficaram velhas)."""
     if gravando():
         return  # a voz entraria no microfone; o texto esta na tela
     voz = ler("voz") or "Luciana"
     if voz.lower() in ("clara", "dora"):  # as vozes do servidor_voz.py
         try:
-            if pedir("/fila", {"texto": texto, "turno": turno, "final": final}, 3):
+            if pedir("/fila", {"texto": texto, "turno": turno, "final": final, "troca": troca}, 3):
                 return
             voz = "Luciana"
         except Exception as e:
@@ -196,7 +213,7 @@ def no_pedido(dados):
     except OSError:
         inicio = 0
     with Estado(dados.get("session_id")) as e:
-        e.update(turno=f"{dados.get('session_id')}:{time.time_ns()}", inicio=inicio, ditos=[], fechado=False)
+        e.update(turno=f"{dados.get('session_id')}:{time.time_ns()}", inicio=inicio, ditos=[], falados=[], msgs={}, fechado=False)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                              "additionalContext": INSTRUCAO}}, ensure_ascii=False))
 
@@ -222,25 +239,56 @@ def na_ferramenta(dados, espera=2.0):
         nova = marcas[-1] not in e["ditos"]
         e["ditos"] = marcas
         fala = fala_do_meio(textos[-1]) if nova else ""
-        if fala and deve_falar(dados):
+        if fala and inedita(e, textos[-1]) and deve_falar(dados):
             dizer(fala, turno, False)
+
+
+def inedita(e, texto):
+    """Marca o primeiro paragrafo como falado; False se ja tinha sido."""
+    ps = paragrafos(texto)
+    m = marca(ps[0]) if ps else ""
+    falados = e.setdefault("falados", [])
+    if not m or m in falados:
+        return False
+    falados.append(m)
+    return True
+
+
+def na_escrita(dados):
+    with Estado(dados.get("session_id")) as e:
+        msg = str(dados.get("message_id") or "")
+        msgs = e.setdefault("msgs", {})
+        if not e["turno"] or e["fechado"] or not msg or msgs.get(msg) == "dita":
+            return
+        pedacos = msgs.setdefault(msg, {})
+        pedacos[str(dados.get("index") or 0)] = [str(dados.get("delta") or ""), bool(dados.get("final"))]
+        fala = primeiro_pronto(pedacos)
+        if fala is None:
+            return
+        msgs[msg] = "dita"
+        if inedita(e, fala):
+            dizer(cortar(fala, MAX_FINAL), e["turno"], False, True)
 
 
 def no_fim(dados):
     texto = (dados.get("last_assistant_message") or "").strip()
     with Estado(dados.get("session_id")) as e:
-        repetida = not e["fechado"] and marca(texto) in e["ditos"]
+        ja_fechado = e["fechado"]
         e["fechado"] = True
         if not e["turno"]:
             e["turno"] = f"{dados.get('session_id')}:{time.time_ns()}"
-        fala = "" if repetida else fala_final(texto)
-        if fala:
-            dizer(fala, e["turno"], True)
+        comeco, pergunta = fala_final(texto)
+        if ja_fechado:
+            e["falados"] = []  # outra resposta sem pedido novo (tarefa em segundo plano)
+        if comeco and inedita(e, texto):
+            dizer(" ".join(p for p in (comeco, pergunta) if p), e["turno"], True)
+        elif pergunta:
+            dizer(pergunta, e["turno"], False)  # o comeco ja foi dito, ou esta na fila
 
 
 def main():
     dados = json.load(sys.stdin)
-    acao = {"UserPromptSubmit": no_pedido, "PreToolUse": na_ferramenta, "Stop": no_fim}.get(
+    acao = {"UserPromptSubmit": no_pedido, "MessageDisplay": na_escrita, "PreToolUse": na_ferramenta, "Stop": no_fim}.get(
         dados.get("hook_event_name", "Stop"))
     if acao and deve_falar(dados):
         acao(dados)

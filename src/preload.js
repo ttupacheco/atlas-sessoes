@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('atlas', {
   vigiarCaps: (sim) => ipcRenderer.invoke('vigiarCaps', sim),
   aoCapsApagado: (cb) => ipcRenderer.on('capsApagado', () => cb()),
   avisarGravando: (gravando) => ipcRenderer.invoke('avisarGravando', gravando),
+  maestro: (id, vazia) => ipcRenderer.invoke('maestro', id, vazia),
   pararVoz: (id, visto) => ipcRenderer.invoke('pararVoz', id, visto),
   cancelarVoz: (id) => ipcRenderer.invoke('cancelarVoz', id),
   // Miniatura (data URL ou null) da imagem na área de transferência ou de um arquivo de imagem.
@@ -36,6 +37,7 @@ contextBridge.exposeInMainWorld('atlas', {
   moverParaGrupo: (sessaoId, grupoId) => ipcRenderer.invoke('moverParaGrupo', sessaoId, grupoId),
   listarFechadas: () => ipcRenderer.invoke('listarFechadas'),
   reabrirFechada: (id) => ipcRenderer.invoke('reabrirFechada', id),
+  estatisticasComTokens: (dias) => ipcRenderer.invoke('estatisticasComTokens', dias),
   estatisticas: (dias) => ipcRenderer.invoke('estatisticas', dias),
   contarVermelhos: () => ipcRenderer.invoke('contarVermelhos'),
   marcarPagina: (aberta) => ipcRenderer.invoke('marcarPagina', aberta),

@@ -35,6 +35,13 @@ class TestFila(unittest.TestCase):
         self.f.por("b", "1", False); self.f.por("fim", "1", True)
         self.players[0].fim.set(); self.assertTrue(ate(lambda: self.tocadas == ["a", "fim"]))
 
+    def test_troca_descarta_so_o_que_nao_comecou(self):
+        self.f.por("a", "1", False); ate(lambda: self.tocadas)
+        self.f.por("b", "1", False); self.f.por("c", "1", False, True); self.f.por("quer?", "1", False)
+        self.assertFalse(self.players[0].cortado); self.players[0].fim.set()
+        self.assertTrue(ate(lambda: self.tocadas == ["a", "c"])); self.players[1].fim.set()
+        self.assertTrue(ate(lambda: self.tocadas == ["a", "c", "quer?"]))
+
     def test_turno_novo_corta(self):
         self.f.por("a", "1", True); ate(lambda: self.tocadas)
         self.f.por("b", "2", False)
@@ -73,6 +80,16 @@ class TestFila(unittest.TestCase):
         f.por("b", "1", True); ate(lambda: len(ps) == 2); f.parar(); self.assertTrue(ate(lambda: len(fins) == 2))
 
 
+class TestFone(unittest.TestCase):
+    def test_espera_a_qualidade_voltar(self):
+        v = iter([24000, 24000, 48000])
+        servidor_voz.esperar_fone(lambda: next(v), 2, 0.001); self.assertEqual(list(v), [])
+
+    def test_sem_bluetooth_ou_microfone_preso(self):
+        self.assertLess(servidor_voz.esperar_fone(lambda: None), 0.05)
+        self.assertLess(servidor_voz.esperar_fone(lambda: 24000, 0.05, 0.001), 0.3)
+
+
 class TestFalar(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -80,7 +97,7 @@ class TestFalar(unittest.TestCase):
         self.tr = os.path.join(self.d, "t.jsonl"); open(self.tr, "w").close()
         open(os.path.join(self.d, "ligado"), "w").close()
         for p in (mock.patch.object(falar, "BASE", self.d), mock.patch.object(falar, "calar", lambda: None),
-                  mock.patch.object(falar, "dizer", lambda t, turno, final: self.ditos.append((t, final))),
+                  mock.patch.object(falar, "dizer", lambda t, turno, final, troca=False: self.ditos.append((t, final))),
                   mock.patch.dict(os.environ)):
             p.start(); self.addCleanup(p.stop)
         for v in ("ATLAS_SESSAO_ID", "CLAUDE_CODE_ENTRYPOINT", "JARVIS_TESTE"): os.environ.pop(v, None)
@@ -147,10 +164,46 @@ class TestFalar(unittest.TestCase):
         self.assertEqual(self.ev("UserPromptSubmit"), ""); self.ev("Stop", last_assistant_message="Oi.")
         self.assertEqual(self.ditos, [])
 
+    def ao_vivo(self, msg, *partes):
+        for i, p in enumerate(partes):
+            self.ev("MessageDisplay", message_id=msg, index=i, final=i == len(partes) - 1, delta=p)
+
+    def test_fala_enquanto_escreve_e_nao_repete_no_fim(self):
+        self.ev("UserPromptSubmit"); self.escreve("Vou olhar.", "@t1")
+        self.ao_vivo("m1", "Vou olhar."); self.ev("PreToolUse", tool_use_id="t1")
+        self.ev("MessageDisplay", message_id="m2", index=0, final=False, delta="Vendeu bem.\n")
+        self.assertEqual(len(self.ditos), 1)
+        self.ev("MessageDisplay", message_id="m2", index=1, final=False, delta="\nDetalhe um.\n\n")
+        self.assertEqual(self.ditos, [("Vou olhar.", False), ("Vendeu bem.", False)])
+        self.ev("MessageDisplay", message_id="m2", index=2, final=True, delta="Quer por canal?")
+        self.ev("Stop", last_assistant_message="Vendeu bem.\n\nDetalhe um.\n\nQuer por canal?")
+        self.assertEqual(self.ditos[2:], [("Quer por canal?", False)])
+
+    def test_pedacos_fora_de_ordem_e_atrasados(self):
+        self.ev("UserPromptSubmit")
+        self.ev("MessageDisplay", message_id="m", index=1, final=True, delta="Resto.")
+        self.assertEqual(self.ditos, [])
+        self.ev("MessageDisplay", message_id="m", index=0, final=False, delta="Oi.\n\n")
+        self.assertEqual(self.ditos, [("Oi.", False)])
+        self.ev("Stop", last_assistant_message="Oi.\n\nResto.")
+        self.ao_vivo("outra", "Atrasada."); self.assertEqual(self.ditos, [("Oi.", False)])
+
+    def test_sem_o_gatilho_ao_vivo_o_fim_fala_tudo(self):
+        self.ev("UserPromptSubmit"); self.ev("Stop", last_assistant_message="Oi.\n\nQuer?")
+        self.assertEqual(self.ditos, [("Oi. Quer?", True)])
+        self.ev("Stop", last_assistant_message="Oi.")  # tarefa em segundo plano acabou
+        self.assertEqual(len(self.ditos), 2)
+
+    def test_codigo_no_comeco_nao_e_falado(self):
+        self.ev("UserPromptSubmit")
+        self.ev("MessageDisplay", message_id="m", index=0, final=False, delta="```\nx\n\ny\n\n")
+        self.ev("MessageDisplay", message_id="m", index=1, final=False, delta="```\n\nPronto.\n\n")
+        self.assertEqual(self.ditos, [("Pronto.", False)])
+
     def test_limpeza(self):
-        self.assertEqual(falar.fala_final("## T\n\n**Deu** [certo](http://x) ✅ em `a`."), "Deu certo em a.")
-        self.assertEqual(falar.fala_final("```\ncodigo\n\nmais\n```"), "")
-        self.assertLessEqual(len(falar.fala_final("palavra " * 200)), falar.MAX_FINAL + 4)
+        self.assertEqual(falar.fala_final("## T\n\n**Deu** [certo](http://x) ✅ em `a`."), ("Deu certo em a.", ""))
+        self.assertEqual(falar.fala_final("```\ncodigo\n\nmais\n```"), ("", ""))
+        self.assertLessEqual(len(falar.fala_final("palavra " * 200)[0]), falar.MAX_FINAL + 4)
 
 
 class Audio(list):

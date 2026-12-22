@@ -227,3 +227,14 @@ test('estadoDoMicrofone: só o rodapé vale, não o mesmo texto na conversa', ()
   assert.equal(estadoDoMicrofone([rec, 'a', 'b', 'c', 'd', 'e']), 'parado');
   assert.equal(estadoDoMicrofone(['a', rec, '']), 'gravando');
 });
+
+test('conteudoDaCaixa: vazia, sugestão apagada, /salvar, texto e sem caixa', () => {
+  const { conteudoDaCaixa } = require('../src/tela/util.js');
+  const r = '─'.repeat(40);
+  const com = (meio, digitado = meio) => conteudoDaCaixa(['oi', r, meio, r, 'rodapé'], ['oi', r, digitado, r, 'rodapé']);
+  assert.equal(com('❯ '), 'vazia');
+  assert.equal(com('❯ Try "refactor"', '❯'), 'vazia');
+  assert.equal(com('❯\u00a0/salvar'), 'salvar');
+  assert.equal(com('❯ [Image #1]'), 'texto');
+  assert.equal(conteudoDaCaixa(['oi'], ['oi']), null);
+});

@@ -16,6 +16,7 @@ const path = require('node:path');
 
 const HOME = os.homedir();
 const MIN = 60000;
+const PROJETOS = path.join(HOME, '.claude', 'projects'); // só para montar os caminhos falsos
 const espera = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Painel começa sem título (o pty falso põe um depois, com o terminal escondido); Geral é
@@ -169,6 +170,17 @@ function preparar() {
   }
   fs.writeFileSync(arquivoLista, JSON.stringify(SESSOES.map((s, i) => ({ ...s, criadoEm: t - 3600000 + i, claudeSessionId: null, grupoManual: Boolean(s.grupoId) }))));
   fs.writeFileSync(path.join(base, 'grupos.json'), JSON.stringify(GRUPOS));
+  // Tokens falsos: cada sessão do histórico com uma conversa já somada.
+  const conversas = {};
+  const somas = {};
+  for (const [sessaoId, , , min, dias] of HISTORICO) {
+    const caminho = path.join(PROJETOS, '-demo', `conversa-${sessaoId}.jsonl`);
+    conversas[`conversa-${sessaoId}`] = sessaoId;
+    const a = somas[caminho] || (somas[caminho] = { lido: 0, horas: {}, ultimas: [] });
+    a.horas[Math.floor((t - dias * 24 * 60 * MIN) / 3600000)] = [min * 21000, min * 4200, min * 900000];
+  }
+  fs.writeFileSync(path.join(base, 'conversas.json'), JSON.stringify(conversas));
+  fs.writeFileSync(path.join(base, 'tokens.json'), JSON.stringify(somas));
   fs.writeFileSync(path.join(base, 'historico.jsonl'), HISTORICO.map(([sessaoId, nome, grupoId, min, dias]) => {
     const fim = Math.round(t - dias * 24 * 60 * MIN);
     return JSON.stringify({ sessaoId, nome, grupoId, inicio: fim - min * MIN, fim }) + '\n';

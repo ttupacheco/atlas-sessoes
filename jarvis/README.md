@@ -29,18 +29,20 @@ Guarde uma cópia do seu `~/.claude/settings.json` e acrescente aos `hooks` dele
 ```json
 {
   "UserPromptSubmit": [{ "matcher": "", "hooks": [{ "type": "command", "timeout": 5, "command": "[ -f ~/.claude/jarvis/ligado ] && python3 ~/.claude/jarvis/falar.py 2>/dev/null || true" }] }],
+  "MessageDisplay": [{ "hooks": [{ "type": "command", "timeout": 5, "command": "[ -f ~/.claude/jarvis/ligado ] && { d=$(cat); printf '%s' \"$d\" | python3 ~/.claude/jarvis/falar.py >/dev/null 2>&1 & } || true" }] }],
   "PreToolUse": [{ "matcher": "", "hooks": [{ "type": "command", "timeout": 10, "async": true, "command": "[ -f ~/.claude/jarvis/ligado ] && python3 ~/.claude/jarvis/falar.py 2>/dev/null || true" }] }],
   "Stop": [{ "matcher": "", "hooks": [{ "type": "command", "timeout": 10, "command": "[ -f ~/.claude/jarvis/ligado ] && python3 ~/.claude/jarvis/falar.py 2>/dev/null || true" }] }]
 }
 ```
 
-Ligue em Configurações › Modo Jarvis. Para falar, ponha `"voice": { "enabled": true, "mode": "tap" }` no mesmo `settings.json` e use o Caps Lock, o ⌘D ou o botão do microfone.
+Ligue em Configurações › Modo Jarvis. Para falar, use o Caps Lock, o ⌘D ou o botão do microfone.
 
 ## Como funciona
 
-- `falar.py`: no pedido, entrega ao Claude a instrução do jeito de falar; antes de uma ferramenta, fala a frase que ele escreveu; no fim, fala o primeiro parágrafo e a pergunta final.
-- `servidor_voz.py`: fila de falas na porta 47700. Clara (Qwen3-TTS imitando `vozes/clara.wav`) fala enquanto ainda gera; Dora (Kokoro) é a reserva. Sem o serviço, a resposta final sai pelo `say` do Mac.
+- `falar.py`: no pedido, entrega ao Claude a instrução do jeito de falar; fala o primeiro parágrafo de cada mensagem assim que ele é escrito, sem esperar o resto; no fim, fala a pergunta final.
+- `servidor_voz.py`: fila de falas na porta 47700. Clara (Qwen3-TTS imitando `vozes/clara.wav`) fala enquanto ainda gera; Dora (Kokoro) é a reserva. Com fone Bluetooth, espera o som voltar à qualidade normal depois que o microfone fecha. Sem o serviço, a resposta final sai pelo `say` do Mac.
 - `vozes/clara.wav`: áudio artificial, gerado por modelo. Não é a voz de ninguém.
+- `mic.swift`: mostra o microfone e a saída em uso, ou passa a entrada para o microfone do Mac (`swiftc mic.swift && ./mic macbook`).
 - Arquivos em `~/.claude/jarvis`: `ligado` (modo ligado), `voz`, `frente` (sessão à vista), `gravando` (microfone aberto) e `fala.json` (volume da fala, para a onda do cabeçalho).
 
 A voz é em português, e a instrução do jeito de falar está em `falar.py`. Testes: `~/.claude/jarvis/.venv/bin/python test_conversa.py`, dentro desta pasta.
@@ -52,4 +54,4 @@ launchctl bootout gui/$(id -u)/com.atlas.jarvis-voz
 rm ~/Library/LaunchAgents/com.atlas.jarvis-voz.plist
 ```
 
-Depois apague `~/.claude/jarvis` e os três itens com `falar.py` do `settings.json`.
+Depois apague `~/.claude/jarvis` e os quatro itens com `falar.py` do `settings.json`.

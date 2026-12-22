@@ -988,7 +988,7 @@ test('resposta do classificar que chega depois da correção manual não muda o 
   assert.equal(cartao(a).grupoId, g2.id);
 });
 
-test('classificar: sem resposta, tenta mais uma vez quando o nome muda; desligado não chama', async () => {
+test('classificar: sem resposta, tenta de novo quando o nome muda; desligado não chama', async () => {
   const chamadas = [];
   const m = montar({ classificar: (s, pedido) => { chamadas.push([s.nomeCartao, pedido]); return Promise.resolve(null); } });
   const { g, relogio, evento, cartao, arquivoLista } = m;
@@ -1002,7 +1002,10 @@ test('classificar: sem resposta, tenta mais uma vez quando o nome muda; desligad
   assert.equal(carregarLista(arquivoLista)[0].classificada, 2);
   g.renomear(a, 'Terceiro nome');
   await esperarPromessas();
-  assert.equal(chamadas.length, 2, 'só uma segunda tentativa');
+  assert.equal(chamadas.length, 3);
+  g.renomear(a, 'Terceiro nome');
+  await esperarPromessas();
+  assert.equal(chamadas.length, 3, 'mesmo nome: não repete');
   assert.equal(cartao(a).grupoId, null);
 
   // Configuração desligada: nenhuma chamada.
@@ -1018,7 +1021,7 @@ test('classificar: sem resposta, tenta mais uma vez quando o nome muda; desligad
   const b = g.nova('/x/b');
   evento(b, { t: relogio.t + 20, tipo: 'prompt', texto: 'oi' });
   await esperarPromessas();
-  assert.equal(chamadas.length, 2);
+  assert.equal(chamadas.length, 3);
 });
 
 test('classificar que falha deixa Sem grupo calado', async () => {
@@ -2038,61 +2041,87 @@ test('M4: depois do Esc, pedido enviado com Enter esvazia a caixa; sem saída do
   assert.equal(digitouSalvar(m2, id2, []), true);
 });
 
-test('microfone: espaço na selecionada pronta; sem selecionada, página ou diálogo não faz nada', () => {
-  const m = montar(adiarNaHora);
-  const { g, relogio, evento, ptys } = m;
-  assert.equal(g.microfone(), false);
+// Voz com o relógio na mão: bater() é uma repetição da tecla.
+function comVozFalsa(extra = {}) {
+  let batida = null;
+  const segurou = [];
+  const m = montar({ ...adiarNaHora, repetir: (fn) => { batida = fn; return () => { batida = null; }; }, aoSegurar: (v) => segurou.push(v), ...extra });
   const id = sessaoComPedido(m);
-  g.selecionar(id);
-  g.marcarPagina(true);
-  assert.equal(g.microfone(), false, 'página por cima: o espaço iria ao terminal escondido');
-  g.marcarPagina(false);
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'permissao', ferramenta: 'Bash' });
-  assert.equal(g.microfone(), false, 'o espaço responderia à aprovação');
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'post_tool', ferramenta: 'Bash' });
-  evento(id, { t: relogio.t, tipo: 'stop', session_id: UA });
-  assert.equal(g.microfone(), true);
-  assert.deepEqual(ptys[0].escrito, [' ']);
+  m.relogio.t += 10;
+  m.evento(id, { t: m.relogio.t, tipo: 'stop', session_id: UA });
+  m.g.selecionar(id);
+  m.ptys[0].escrito.length = 0;
+  return { ...m, id, segurou, segurando: () => batida !== null, bater: (ms = 40) => { m.relogio.t += ms; if (batida) batida(); } };
+}
+
+test('microfone: segura o espaço até o segundo toque; página ou diálogo não começa', () => {
+  const m = comVozFalsa();
+  m.g.marcarPagina(true);
+  assert.equal(m.g.microfone(), false, 'página por cima');
+  m.g.marcarPagina(false);
+  m.relogio.t += 10;
+  m.evento(m.id, { t: m.relogio.t, tipo: 'permissao', ferramenta: 'Bash' });
+  assert.equal(m.g.microfone(), false, 'o espaço responderia à aprovação');
+  m.relogio.t += 10;
+  m.evento(m.id, { t: m.relogio.t, tipo: 'post_tool', ferramenta: 'Bash' });
+  m.evento(m.id, { t: m.relogio.t, tipo: 'stop', session_id: UA });
+  assert.equal(m.g.microfone(), true);
+  m.bater(); m.bater();
+  assert.deepEqual(m.ptys[0].escrito, [' ', ' ', ' ']);
+  assert.equal(m.g.microfone(), true);
+  assert.equal(m.segurando(), false);
+  assert.deepEqual(m.segurou, [true, false]);
 });
 
-test('voz: caixa desconhecida da fala até o pedido chegar; fala curta sem envio bloqueia o /salvar', () => {
-  const m = montar(adiarNaHora);
-  const { g, relogio, evento, cartao, ptys } = m;
-  const id = sessaoComPedido(m);
-  g.selecionar(id);
-  g.microfone(); // grava
-  g.microfone(); // para: "pode continuar" (2 palavras) fica na caixa, sem Enter
-  g.salvarEFechar(id);
-  assert.deepEqual(ptys[0].escrito, [' ', ' '], 'o /salvar grudaria na fala');
-  assert.equal(cartao(id).rascunho, true);
-  // Fala longa enviada sozinha: o pedido chega pelo hook e a caixa volta a 0.
-  relogio.t += 1000;
-  g.escrever(id, '\x15'); // ⌃U limpa a fala curta
-  g.microfone();
-  g.microfone();
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'prompt', texto: 'confere o faturamento de hoje', session_id: UA });
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'stop', session_id: UA });
-  g.salvarEFechar(id);
-  assert.deepEqual(ptys[0].escrito.slice(-2), ['/salvar', '\r']);
+test('microfone: funciona com texto e imagem na caixa, e a conta volta a 0 quando o pedido chega', () => {
+  const m = comVozFalsa();
+  m.g.escrever(m.id, 'veja ');
+  m.g.escrever(m.id, '\x16');
+  assert.equal(m.g.microfone(), true);
+  assert.equal(m.segurando(), true);
+  m.g.microfone();
+  m.relogio.t += 10;
+  m.evento(m.id, { t: m.relogio.t, tipo: 'prompt', texto: 'veja [Image #1] o que tem aqui', session_id: UA });
+  m.relogio.t += 10;
+  m.evento(m.id, { t: m.relogio.t, tipo: 'stop', session_id: UA });
+  m.g.salvarEFechar(m.id);
+  assert.deepEqual(m.ptys[0].escrito.slice(-2), ['/salvar', '\r']);
 });
 
-test('voz pela barra de espaço do teclado conta igual ao botão', () => {
-  const m = montar(adiarNaHora);
-  const { g, relogio, evento, ptys } = m;
-  const id = sessaoComPedido(m);
-  g.selecionar(id);
-  g.microfone();
-  g.escrever(id, ' '); // para pela barra
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'prompt', texto: 'confere o faturamento de hoje', session_id: UA });
-  relogio.t += 10;
-  evento(id, { t: relogio.t, tipo: 'stop', session_id: UA });
-  g.salvarEFechar(id);
-  assert.deepEqual(ptys[0].escrito.slice(-2), ['/salvar', '\r']);
+test('voz: fala curta fica na caixa sem enviar e bloqueia o /salvar', () => {
+  const m = comVozFalsa();
+  m.g.microfone();
+  m.g.microfone();
+  m.g.salvarEFechar(m.id);
+  assert.deepEqual(m.ptys[0].escrito, [' '], 'o /salvar grudaria na fala');
+  assert.equal(m.cartao(m.id).rascunho, true);
+});
+
+test('voz: solta sozinha se o microfone não abre, se o claude encerra, num diálogo e ao fechar', () => {
+  const a = comVozFalsa();
+  a.g.microfone();
+  a.bater(6000);
+  assert.equal(a.segurando(), false, 'sem listening… em 5 s');
+
+  const b = comVozFalsa();
+  b.g.microfone();
+  b.ptys[0].aoDados('\x1b[90mlistening…\x1b[39m');
+  b.bater(60000);
+  assert.equal(b.segurando(), true, 'falando há um minuto');
+  b.ptys[0].aoDados('Transcribing…');
+  assert.equal(b.segurando(), false);
+
+  const c = comVozFalsa();
+  c.g.microfone();
+  c.relogio.t += 10;
+  c.evento(c.id, { t: c.relogio.t, tipo: 'permissao', ferramenta: 'Bash' });
+  assert.equal(c.segurando(), false);
+
+  const d = comVozFalsa();
+  d.g.microfone();
+  d.g.fechar(d.id);
+  assert.equal(d.segurando(), false);
+  assert.deepEqual(d.segurou, [true, false]);
 });
 
 test('redesenharTodas: uma coluna a menos e de volta, só em quem tem tamanho; reenviar manda a lista', () => {
@@ -2122,39 +2151,162 @@ test('definirConfig: mostrarCincoHoras é salvo e não se perde ao mudar outra o
   assert.equal(g.lerConfig().mostrarCincoHoras, false);
 });
 
-test('aoVoz: o toque do microfone cala o Jarvis; espaço no meio de um texto não', () => {
+test('aoVoz: o toque do microfone cala o Jarvis; espaço digitado não', () => {
   let calou = 0;
-  const m = montar({ ...adiarNaHora, aoVoz: () => { calou++; } });
-  const id = sessaoComPedido(m);
-  m.relogio.t += 10;
-  m.evento(id, { t: m.relogio.t, tipo: 'stop', session_id: UA });
-  m.g.selecionar(id);
-  m.g.escrever(id, 'oi');
-  m.g.escrever(id, ' ');
+  const m = comVozFalsa({ aoVoz: () => { calou++; } });
+  m.g.escrever(m.id, 'oi');
+  m.g.escrever(m.id, ' ');
   assert.equal(calou, 0);
-  m.g.escrever(id, '\x15'); // ⌃U: caixa vazia
   assert.equal(m.g.microfone(), true);
   assert.equal(calou, 1);
 });
 
-test('pararVoz e cancelarVoz agem na sessão pedida, mesmo fora da frente; diálogo bloqueia', () => {
-  const m = montar(adiarNaHora);
-  const { g, relogio, evento, ptys } = m;
-  const a = sessaoComPedido(m);
-  relogio.t += 10;
-  evento(a, { t: relogio.t, tipo: 'stop', session_id: UA });
-  g.selecionar(a);
-  assert.equal(g.pararVoz(a, false), false, 'nenhuma voz começou: o espaço iria ao texto');
-  assert.equal(g.microfone(), true);
-  const b = g.nova();
-  g.selecionar(typeof b === 'string' ? b : b.id);
-  assert.equal(g.cancelarVoz(a), true);
+test('pararVoz e cancelarVoz agem na sessão que grava, mesmo fora da frente', () => {
+  const m = comVozFalsa();
+  const { g, id, ptys } = m;
+  assert.equal(g.pararVoz(id), false, 'nada gravando');
+  assert.equal(g.cancelarVoz(id), false, 'o Esc interromperia o claude');
+  g.microfone();
+  g.selecionar(g.nova('/x/b'));
+  assert.equal(g.cancelarVoz(id), true);
   assert.deepEqual(ptys[0].escrito, [' ', '\x1b']);
   assert.deepEqual(ptys[1].escrito, [], 'a outra sessão não recebe nada');
-  assert.equal(g.pararVoz(a, false), false, 'cancelada: não há o que parar');
-  assert.equal(g.pararVoz(a, true), true);
+  assert.equal(g.pararVoz(id), false, 'cancelada: não há o que parar');
+  g.selecionar(id);
+  g.microfone();
+  assert.equal(g.pararVoz(id), true);
+  assert.equal(m.segurando(), false);
+});
+
+test('classificar: segue tentando a cada pedido, com os anteriores juntos, até achar o grupo', async () => {
+  const pedidos = [];
+  let devolver = null;
+  const { g, relogio, evento, cartao } = montar({ classificar: (s, p) => { pedidos.push(p); return Promise.resolve(devolver); } });
+  const id = g.nova('/x/a');
+  const falar = async (texto) => { relogio.t += 10; evento(id, { t: relogio.t, tipo: 'prompt', texto }); await esperarPromessas(); };
+  await falar('oi');
+  await falar('continua');
+  await falar('<task-notification>acabou</task-notification>');
+  await falar('/salvar');
+  devolver = g.listarGrupos()[0].id;
+  await falar('etiqueta da filial');
+  await falar('mais um');
+  assert.deepEqual(pedidos, ['oi', 'oi\ncontinua', 'oi\ncontinua\netiqueta da filial']);
+  assert.equal(cartao(id).grupoId, devolver);
+});
+
+test('classificar: pedido que chega durante a chamada entra na tentativa seguinte', async () => {
+  const pedidos = [];
+  const soltar = [];
+  const { g, relogio, evento } = montar({ classificar: (s, p) => { pedidos.push(p); return new Promise((r) => soltar.push(r)); } });
+  const id = g.nova('/x/a');
+  for (const texto of ['um', 'dois', 'três']) { relogio.t += 10; evento(id, { t: relogio.t, tipo: 'prompt', texto }); }
+  assert.deepEqual(pedidos, ['um']);
+  soltar[0](null);
+  await esperarPromessas();
+  assert.deepEqual(pedidos, ['um', 'um\ndois\ntrês']);
+  g.moverParaGrupo(id, null); // Sem grupo escolhido à mão: para de tentar
+  soltar[1](null);
+  await esperarPromessas();
   relogio.t += 10;
-  evento(a, { t: relogio.t, tipo: 'permissao', ferramenta: 'Bash' });
-  assert.equal(g.pararVoz(a, true), false);
-  assert.equal(g.cancelarVoz(a), false);
+  evento(id, { t: relogio.t, tipo: 'prompt', texto: 'quatro' });
+  assert.equal(pedidos.length, 2);
+});
+
+// Salvar e fechar olhando a tela (lerCaixa).
+function comTela(caixa) {
+  const tela = { caixa };
+  const m = montar({ lerCaixa: () => Promise.resolve(tela.caixa), adiar: (fn) => fn() });
+  const id = m.g.nova('/x/a');
+  m.g.selecionar(id);
+  const ev = (e) => { m.relogio.t += 1000; m.evento(id, { t: m.relogio.t, ...e }); };
+  const passar = async (ms) => { m.relogio.t += ms; m.g.recalcular(); await esperarPromessas(); };
+  const voz = () => { m.g.microfone(id); m.g.microfone(id); ev({ tipo: 'prompt', texto: 'veja isso' }); ev({ tipo: 'stop' }); };
+  const escrito = () => m.ptys[0].escrito.join('');
+  const limpar = () => { m.ptys[0].escrito.length = 0; };
+  return { ...m, id, ev, passar, voz, escrito, limpar, tela };
+}
+
+test('salvar e fechar: imagem colada, ↑ ou texto que já não está na caixa não travam mais (vale a tela)', async () => {
+  for (const tecla of ['\x16', '\x1b[A', 'oi']) {
+    const m = comTela('vazia');
+    m.voz();
+    m.g.escrever(m.id, tecla);
+    m.limpar();
+    m.g.salvarEFechar(m.id);
+    await esperarPromessas();
+    assert.equal(m.escrito(), '/salvar\r', JSON.stringify(tecla));
+    m.ev({ tipo: 'prompt', texto: '/salvar' });
+    m.ev({ tipo: 'stop' });
+    assert.equal(m.cartao(m.id), undefined);
+  }
+});
+
+test('salvar e fechar: texto de verdade na caixa, ou caixa que não dá para ler, segue barrado', async () => {
+  for (const caixa of ['texto', null]) {
+    const m = comTela(caixa);
+    m.voz();
+    m.g.escrever(m.id, 'rascunho');
+    m.limpar();
+    m.g.salvarEFechar(m.id);
+    await esperarPromessas();
+    assert.equal(m.escrito(), '');
+    assert.equal(m.cartao(m.id).rascunho, true);
+    assert.equal(m.cartao(m.id).salvando, null);
+  }
+});
+
+test('salvar e fechar: Esc no meio não espera o idle_prompt; com a tela mexendo, espera', async () => {
+  const m = comTela('vazia');
+  m.ev({ tipo: 'prompt', texto: 'a' });
+  m.g.escrever(m.id, '\x1b');
+  m.ptys[0].aoDados('interrompido');
+  m.limpar();
+  m.g.salvarEFechar(m.id);
+  await m.passar(2000);
+  assert.equal(m.escrito(), '', 'tela quieta há pouco');
+  await m.passar(1500);
+  assert.equal(m.escrito(), '/salvar\r');
+
+  const t = comTela('vazia');
+  t.ev({ tipo: 'prompt', texto: 'a' });
+  t.limpar();
+  t.g.salvarEFechar(t.id);
+  for (let i = 0; i < 5; i++) { t.ptys[0].aoDados('spinner'); await t.passar(2000); }
+  assert.equal(t.escrito(), '', 'trabalhando');
+});
+
+test('salvar e fechar: diálogo na tela (sem caixa) nunca recebe o /salvar', async () => {
+  const m = comTela(null);
+  m.ev({ tipo: 'prompt', texto: 'a' });
+  m.ev({ tipo: 'permissao', ferramenta: 'Bash' });
+  m.limpar();
+  m.g.salvarEFechar(m.id);
+  for (let i = 0; i < 5; i++) await m.passar(5000);
+  assert.equal(m.escrito(), '');
+  assert.equal(m.cartao(m.id).salvando, 'fechar');
+});
+
+test('salvar e fechar: Enter engolido é teclado de novo; sem resposta, desiste e avisa', async () => {
+  const m = comTela('salvar');
+  m.voz();
+  m.limpar();
+  m.g.salvarEFechar(m.id);
+  assert.equal(m.escrito(), '/salvar\r');
+  await m.passar(7000);
+  assert.equal(m.escrito(), '/salvar\r\r');
+  m.ev({ tipo: 'prompt', texto: '/salvar' });
+  await m.passar(20000);
+  assert.equal(m.escrito(), '/salvar\r\r', 'o pedido chegou: nenhum Enter a mais');
+  m.ev({ tipo: 'stop' });
+  assert.equal(m.cartao(m.id), undefined);
+
+  const n = comTela('vazia');
+  n.voz();
+  n.limpar();
+  n.g.salvarEFechar(n.id);
+  for (let i = 0; i < 5; i++) await n.passar(7000);
+  assert.equal(n.escrito(), '/salvar\r', 'caixa vazia: não digita outro');
+  assert.equal(n.cartao(n.id).falhaSalvar, true);
+  assert.equal(n.cartao(n.id).salvando, null);
 });

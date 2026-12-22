@@ -1,8 +1,8 @@
 // Tela do Atlas: cartões das sessões à esquerda, terminal da sessão escolhida à direita.
 'use strict';
 
-const { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, textoSalvar,
-  caixaDoClaude, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, AUSENCIA } = window.AtlasUtil;
+const { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, formatarTokens, textoSalvar,
+  caixaDoClaude, conteudoDaCaixa, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, AUSENCIA } = window.AtlasUtil;
 const { limparTitulo } = window.AtlasNome;
 const ponte = window.atlas; // "atlas" já é global (contextBridge)
 const $ = (id) => document.getElementById(id);
@@ -147,9 +147,10 @@ ponte.aoDados((id, dados) => {
 
 // Microfone: o botão e o ⌘D mandam o mesmo toque da barra de espaço (voz no modo tap). O
 // estado vem do rodapé que o claude desenha na sessão selecionada: "REC · tap to send" gravando,
-// "Transcribing…" transcrevendo. 🔴 São textos do claude 2.1.330: se mudarem numa versão nova,
+// "Transcribing…" transcrevendo (no modo hold, "listening…"). 🔴 São textos do claude 2.1.354: se mudarem numa versão nova,
 // o botão para de ficar vermelho (a voz segue funcionando).
 const botaoMicrofone = $('botao-microfone');
+const botaoMaestro = $('botao-maestro');
 const MS_ENTRE_TOQUES = 400; // ⌘D segurado e clique duplo: um toque só
 let estadoMicrofone = 'parado'; // 'parado' | 'gravando' | 'transcrevendo'
 let ultimoToque = 0;
@@ -166,6 +167,10 @@ function conferirGravando() {
     const viva = Boolean(t && c && c.estado.cor !== 'preto');
     estadoMicrofone = viva ? lerMicrofone(t) : 'parado';
     botaoMicrofone.hidden = !viva;
+    botaoMaestro.hidden = !viva || Boolean(c.filha); // aba aberta pelo maestro não abre outras
+    botaoMaestro.classList.toggle('botao-maestro--ativo', viva && c.maestro === true);
+    botaoMaestro.setAttribute('aria-label', viva && c.maestro ? 'Modo maestro (ativo)' : 'Modo maestro');
+    botaoMaestro.disabled = estadoMicrofone !== 'parado';
     botaoMicrofone.disabled = estadoMicrofone === 'transcrevendo';
     botaoMicrofone.classList.toggle('botao-microfone--gravando', estadoMicrofone === 'gravando');
     botaoMicrofone.setAttribute('aria-pressed', String(estadoMicrofone === 'gravando'));
@@ -189,6 +194,14 @@ function tocarMicrofone() {
 botaoMicrofone.addEventListener('mousedown', (ev) => ev.preventDefault()); // não tira o foco do terminal
 botaoMicrofone.addEventListener('click', tocarMicrofone);
 ponte.aoMicrofone(tocarMicrofone);
+
+// Maestro: manda /maestro na sessão da frente, junto do que já estiver na caixa.
+botaoMaestro.addEventListener('mousedown', (ev) => ev.preventDefault());
+botaoMaestro.addEventListener('click', () => {
+  if (pagina || editando || estadoMicrofone !== 'parado') return;
+  ponte.maestro(selecionadaId, lerCaixaDoClaude(selecionadaId) === 'vazia');
+  focarTerminal();
+});
 
 // Caps Lock: luz acesa grava na sessão da frente, apagada para e envia (regras em voz.js).
 const voz = criarVoz({
@@ -324,6 +337,28 @@ function linhasDaTela(t) {
     linhas.push(linha ? linha.translateToString(true) : '');
   }
   return linhas;
+}
+
+// Chamada pelo main (Salvar e fechar): o que há de verdade na caixa do claude. A sugestão vem
+// apagada (dim), menos a letra sob o cursor, que vem invertida: nenhuma das duas é texto.
+function lerCaixaDoClaude(id) { // eslint-disable-line no-unused-vars
+  const t = terminais.get(id);
+  if (!t) return null;
+  const b = t.term.buffer.active;
+  const digitado = [];
+  for (let y = b.baseY; y < b.baseY + t.term.rows; y++) {
+    const linha = b.getLine(y);
+    let texto = '';
+    for (let x = 0; linha && x < linha.length; x++) {
+      const c = linha.getCell(x);
+      if (!c || c.getWidth() === 0) continue;
+      const proxima = linha.getCell(x + 1);
+      const sugestao = c.isDim() || (c.isInverse() && proxima && proxima.isDim() && proxima.getChars().trim() !== '');
+      texto += sugestao ? ' ' : (c.getChars() || ' ');
+    }
+    digitado.push(texto);
+  }
+  return conteudoDaCaixa(linhasDaTela(t), digitado);
 }
 
 // promessa: data URL (ou null) da miniatura. A colada entra na fila na hora, para valer a
@@ -492,6 +527,7 @@ function preencherCartao(b, c, indice) {
   b.style.setProperty('--cor-projeto', c.cor);
 
   const topo = el('span', 'cartao__topo');
+  if (c.filha) topo.append(el('span', 'cartao__filha', '↳')); // aberta pelo /maestro
   topo.append(el('span', 'cartao__nome', c.nome));
   if (c.estado.cor !== 'preto') {
     const tempo = el('span', 'cartao__tempo', tempoRelativo(c.estado.desde, Date.now()));
@@ -1114,7 +1150,7 @@ function secaoClassificacao(cfg) {
   const textos = el('div', 'opcao__textos');
   textos.append(
     el('span', 'opcao__rotulo', 'Escolher o grupo das sessões novas'),
-    el('span', 'opcao__texto', 'No primeiro pedido de uma sessão sem grupo, um Claude pequeno (Haiku) escolhe o grupo pela descrição. Na dúvida, ela fica em Sem grupo. Gasta um pouco do plano.'),
+    el('span', 'opcao__texto', 'Enquanto a sessão está sem grupo, um Claude pequeno (Haiku) lê cada pedido seu, junto com os anteriores, até achar o grupo pela descrição. Gasta um pouco do plano.'),
   );
   const chave = el('button', 'chave');
   chave.type = 'button';
@@ -1260,8 +1296,29 @@ function seletorDias() {
 
 async function desenharEstatisticas() {
   const vez = ++vezPagina;
-  const r = await ponte.estatisticas(diasEstatisticas);
-  if (vez !== vezPagina || pagina !== 'estatisticas') return;
+  const dias = diasEstatisticas;
+  const naVez = () => vez === vezPagina && pagina === 'estatisticas';
+  const r = await ponte.estatisticas(dias);
+  if (!naVez()) return;
+  pintarEstatisticas(r, 'lendo');
+  // Os tokens chegam depois, no mesmo lugar: a página não espera por eles.
+  ponte.estatisticasComTokens(dias)
+    .then((t) => { if (naVez()) pintarEstatisticas(t, 'lido'); })
+    .catch((err) => { console.error('tokens:', err); if (naVez()) pintarEstatisticas(r, 'falhou'); });
+}
+
+const TITULO_TOKENS = (t) => `${formatarTokens(t.novos)} tokens novos, sendo ${formatarTokens(t.saida)} escritos pelo Claude. ` +
+  `Fora da conta: ${formatarTokens(t.cache)} de contexto relido.`;
+
+function valorTokens(t, classe, leitura) {
+  const e = el('span', classe, t ? formatarTokens(t.novos) : (leitura === 'lendo' ? '…' : 'sem dado'));
+  if (t) e.title = TITULO_TOKENS(t);
+  else e.classList.add('tokens--vazio');
+  return e;
+}
+
+function pintarEstatisticas(r, leitura) {
+  const seletorComFoco = Boolean(document.activeElement && document.activeElement.closest('.segmentos'));
   const total = r && Number.isFinite(r.totalMs) ? r.totalMs : 0;
 
   const topo = el('div', 'resumo');
@@ -1270,6 +1327,16 @@ async function desenharEstatisticas() {
     el('span', 'resumo__total', formatarDuracao(total)),
     el('span', 'resumo__rotulo', `com o Claude trabalhando nos últimos ${diasEstatisticas} dias`),
   );
+  if (total) {
+    const linha = el('span', 'resumo__tokens');
+    if (r.tokens) {
+      linha.textContent = `${formatarTokens(r.tokens.novos)} tokens`;
+      linha.title = TITULO_TOKENS(r.tokens);
+    } else {
+      linha.textContent = leitura === 'lendo' ? 'somando os tokens…' : (leitura === 'falhou' ? 'não deu para ler os tokens' : 'sem dado de tokens');
+    }
+    numero.append(linha);
+  }
   topo.append(numero, seletorDias());
 
   const partes = [topo];
@@ -1286,7 +1353,7 @@ async function desenharEstatisticas() {
       const cheio = el('span', 'barras__cheio');
       cheio.style.width = `${Math.max(1, (g.ms / maior) * 100)}%`;
       trilho.append(cheio);
-      li.append(el('span', 'barras__nome', g.nome), trilho, el('span', 'barras__valor', formatarDuracao(g.ms)));
+      li.append(el('span', 'barras__nome', g.nome), trilho, el('span', 'barras__valor', formatarDuracao(g.ms)), valorTokens(g.tokens, 'barras__tokens', leitura));
       li.title = `${g.nome}: ${Math.round((g.ms / total) * 100)}% do tempo`;
       lista.append(li);
     }
@@ -1301,7 +1368,7 @@ async function desenharEstatisticas() {
         const li = el('li', 'ranking__linha');
         const nomes = el('span', 'ranking__nomes');
         nomes.append(el('span', 'ranking__nome', t.nome), el('span', 'ranking__grupo', t.grupoNome));
-        li.append(el('span', 'ranking__pos', String(i + 1)), nomes, el('span', 'ranking__valor', formatarDuracao(t.ms)));
+        li.append(el('span', 'ranking__pos', String(i + 1)), nomes, el('span', 'ranking__valor', formatarDuracao(t.ms)), valorTokens(t.tokens, 'ranking__tokens', leitura));
         ol.append(li);
       });
       sTop.append(ol);
@@ -1309,6 +1376,7 @@ async function desenharEstatisticas() {
     }
   }
   $('pagina-corpo').replaceChildren(...partes);
+  if (seletorComFoco) document.querySelector('.segmentos__item[aria-checked="true"]').focus();
 }
 
 // Começo: as sessões chegam pelo aoCartoes quando o main as abre.

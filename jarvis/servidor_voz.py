@@ -5,8 +5,9 @@
 
 Roda pelo launchd (com.atlas.jarvis-voz) com o Python de ~/.claude/jarvis/.venv.
 Escuta so em 127.0.0.1.
-  POST /fila   {"texto", "turno", "final"}: fala em ordem. Turno novo corta o anterior; a fala
-               final tira da fila as frases do meio que ainda nao comecaram.
+  POST /fila   {"texto", "turno", "final", "troca"}: fala em ordem. Turno novo corta o anterior;
+               a fala final tira da fila as frases do meio que ainda nao comecaram, e troca
+               tira todas as que nao comecaram.
   POST /parar  cala agora e esvazia a fila.
   POST /falar  texto puro (formato antigo): corta o que houver e fala.
 """
@@ -42,12 +43,14 @@ class Fila:
         with self.cond:
             self._cortar()
 
-    def por(self, texto, turno=None, final=True):
+    def por(self, texto, turno=None, final=True, troca=False):
         with self.cond:
             if turno is None or turno != self.turno:
                 self._cortar()
                 self.turno = turno
-            if final:
+            if troca:
+                self.itens = []
+            elif final:
                 self.itens = [i for i in self.itens if i[1]]
             self.itens.append((texto, final))
             self.cond.notify()
@@ -76,6 +79,37 @@ class Fila:
                     self.ao_fim()
             except Exception as e:  # uma fala com erro nao derruba as proximas
                 print("fala:", repr(e), flush=True)
+
+
+def taxa_do_fone():
+    """Taxa (Hz) da saida de som do Mac se for Bluetooth; None em outro aparelho ou erro."""
+    import ctypes
+    try:
+        ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+
+        def ler(objeto, seletor, valor):
+            onde = (ctypes.c_uint32 * 3)(int.from_bytes(seletor, "big"), int.from_bytes(b"glob", "big"), 0)
+            n = ctypes.c_uint32(ctypes.sizeof(valor))
+            if ca.AudioObjectGetPropertyData(ctypes.c_uint32(objeto), onde, 0, None, ctypes.byref(n), ctypes.byref(valor)):
+                raise OSError(seletor)
+            return valor.value
+
+        saida = ler(1, b"dOut", ctypes.c_uint32())
+        if ler(saida, b"tran", ctypes.c_uint32()) != int.from_bytes(b"blue", "big"):
+            return None
+        return ler(saida, b"nsrt", ctypes.c_double())
+    except Exception:
+        return None
+
+
+def esperar_fone(taxa=taxa_do_fone, limite=3.5, passo=0.05):
+    """Com o microfone do fone aberto, o som cai para qualidade de ligacao (24 kHz) e leva ~2,3 s
+    para voltar depois que ele fecha (medido em 21/12 nos AirPods). Falar antes sai com ruido.
+    Com o microfone preso por outro app (uma chamada), desiste no limite e fala assim mesmo."""
+    comeco = time.monotonic()
+    while (t := taxa()) is not None and t < 44100 and time.monotonic() - comeco < limite:
+        time.sleep(passo)
+    return time.monotonic() - comeco
 
 
 PASSO_MS = 50
@@ -134,7 +168,7 @@ def criar_pedido(fila):
                     d = json.loads(corpo)
                     texto = str(d.get("texto") or "").strip()
                     if texto:
-                        fila.por(texto, d.get("turno"), bool(d.get("final")))
+                        fila.por(texto, d.get("turno"), bool(d.get("final")), bool(d.get("troca")))
             except (ValueError, AttributeError):
                 return self.responder(400)
             self.responder(204)
@@ -343,6 +377,9 @@ def main():
 
     def tocar(fala):
         subprocess.run(["killall", "say"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        espera = esperar_fone()
+        if espera > 0.1:
+            print(time.strftime("%d/%m %H:%M:%S"), f"fone: esperou {espera:.1f} s", flush=True)
         return (tocar_dora if isinstance(fala[0], np.ndarray) else tocar_clara)(*fala)
 
     apagar_fala()  # sobra de uma queda

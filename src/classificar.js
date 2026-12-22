@@ -1,12 +1,12 @@
-// Classificação automática de grupo: uma chamada curta ao Haiku (`claude -p`) depois do
-// primeiro pedido da sessão. Nunca derruba nada: qualquer erro ou resposta fora da lista
+// Classificação automática de grupo: uma chamada curta ao Haiku (`claude -p`) a cada
+// pedido, enquanto a sessão não tem grupo. Nunca derruba nada: qualquer erro ou resposta fora da lista
 // vira null ("Sem grupo"), e o gerente decide quando tentar de novo.
 const { spawn } = require('node:child_process');
 const { limpar } = require('./pty.js');
 
 const TEMPO_LIMITE = 60_000;
 const LIMITE_SAIDA = 2048;
-const PEDIDO_MAX = 2000;
+const PEDIDO_MAX = 2600; // 8 pedidos de até 300 (o hook corta)
 
 // grupos: nomes (texto) ou { nome, descricao }; com descrição a linha vira "Nome: descrição".
 function montarPergunta(grupos, nomeCartao, pedido) {
@@ -20,11 +20,11 @@ function montarPergunta(grupos, nomeCartao, pedido) {
     lista,
     '',
     `Nome da sessão: ${nomeCartao || '(sem nome)'}`,
-    'Primeiro pedido da sessão:',
+    'Pedidos da sessão, do mais antigo ao mais novo:',
     String(pedido || '').slice(0, PEDIDO_MAX),
     '',
     'Responda com exatamente um nome da lista acima, copiado igual (só o nome, sem a descrição).',
-    'Se não estiver claro a qual grupo pertence, ou se o pedido não tem assunto (por exemplo "sim" ou "continua"), responda: nenhum',
+    'Se não estiver claro a qual grupo pertence, ou se os pedidos não têm assunto (por exemplo "sim" ou "continua"), responda: nenhum',
     'Sua resposta inteira deve ser só esse nome, em uma única linha: nada antes, nada depois, sem explicação, sem aspas e sem pontuação.',
   ].join('\n');
 }

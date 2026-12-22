@@ -102,7 +102,7 @@ function comFalso(corpo, fn) {
 }
 
 test('executarClaude devolve a saída e entrega a pergunta no stdin', comFalso('cat > "$(dirname "$0")/stdin.txt"; echo Pedidos', async (amb, dir) => {
-  assert.equal((await executarClaude('pergunta ç', amb)).trim(), 'Pedidos');
+  assert.equal((await executarClaude('pergunta ç', { ...amb, tempoLimite: 5000 })).trim(), 'Pedidos');
   assert.equal(fs.readFileSync(path.join(dir, 'stdin.txt'), 'utf8'), 'pergunta ç');
 }));
 

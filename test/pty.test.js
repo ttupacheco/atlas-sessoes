@@ -86,3 +86,10 @@ test('resolverAmbiente de verdade com o ambiente mínimo do Dock acha o claude',
   const achado = execFileSync('/bin/zsh', ['-l', '-c', 'command -v claude'], { env: ambiente({ id: 'teste123' }, r.env), encoding: 'utf8' }).trim();
   assert.match(achado, /\/claude$/);
 });
+
+test('comVoz: modo hold só por argumento, antes da conversa ou da tarefa', () => {
+  const { comVoz } = require('../src/pty.js');
+  const a = comVoz(['claude', '--resume', 'x']);
+  assert.deepEqual([a[0], a[1], ...a.slice(3)], ['claude', '--settings', '--resume', 'x']);
+  assert.equal(JSON.parse(a[2]).voice.mode, 'hold');
+});

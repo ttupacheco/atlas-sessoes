@@ -139,8 +139,33 @@ def instalar_salvar(base=None):
     return True
 
 
+def instalar_maestro(base=None):
+    """Põe a skill /maestro (pasta maestro/) em ~/.claude/skills, ou atualiza a cópia do Atlas.
+    Uma skill `maestro` que não veio daqui (sem abas.py) nunca é trocada."""
+    base = base or os.path.expanduser('~/.claude')
+    destino = os.path.join(base, 'skills', 'maestro')
+    if os.path.exists(destino) and not os.path.exists(os.path.join(destino, 'abas.py')):
+        return False
+    origem = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'maestro')
+    mudou = False
+    for nome in ('SKILL.md', 'abas.py'):
+        with open(os.path.join(origem, nome), encoding='utf-8') as f:
+            novo = f.read()
+        caminho = os.path.join(destino, nome)
+        if os.path.exists(caminho):
+            with open(caminho, encoding='utf-8') as f:
+                if f.read() == novo:
+                    continue
+        os.makedirs(destino, exist_ok=True)
+        with open(caminho, 'w', encoding='utf-8') as f:
+            f.write(novo)
+        mudou = True
+    return mudou
+
+
 if __name__ == '__main__':
     print('settings atualizado' if instalar() else 'ja estava instalado')
     print('status line atualizada' if instalar_uso() else 'status line sem mudanca')
     print('avisar.py atualizado' if instalar_avisar() else 'avisar.py sem mudanca')
+    print('/maestro instalado' if instalar_maestro() else '/maestro sem mudanca')
     print('/salvar instalado' if instalar_salvar() else '/salvar ja existia, sem mudanca')

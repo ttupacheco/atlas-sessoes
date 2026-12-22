@@ -75,6 +75,16 @@
     return resto ? `${h}h ${String(resto).padStart(2, '0')}` : `${h}h`;
   }
 
+  // 950 · 12 mil · 3,4 mi · 1,2 bi
+  function formatarTokens(n) {
+    const v = Number.isFinite(n) && n > 0 ? n : 0;
+    if (v < 1000) return String(Math.round(v));
+    if (v < 999500) return `${Math.round(v / 1000)} mil`;
+    const [d, un] = v < 999.5e6 ? [1e6, 'mi'] : [1e9, 'bi'];
+    const x = v / d;
+    return `${x.toFixed(x < 10 ? 1 : 0).replace('.', ',').replace(',0', '')} ${un}`;
+  }
+
   // Sinal do /salvar no cartão: o Salvar e fechar (ou Salvar todas e sair) esperando, ou
   // "não salva". Salva (ou sem pedido): nada.
   function textoSalvar(c) {
@@ -108,9 +118,19 @@
     return { topo, base, texto: linhas.slice(topo + 1, base).join(' ') };
   }
 
+  // Texto digitado na caixa: 'vazia', 'salvar' (só o /salvar) ou 'texto'; null sem caixa à vista.
+  // digitado: as mesmas linhas sem o que está apagado (a sugestão cinza do claude não é texto).
+  function conteudoDaCaixa(linhas, digitado) {
+    const c = caixaDoClaude(linhas);
+    if (!c) return null;
+    const texto = digitado.slice(c.topo + 1, c.base).join(' ').trim().replace(/^❯/, '').trim();
+    if (!texto) return 'vazia';
+    return texto === '/salvar' ? 'salvar' : 'texto';
+  }
+
   // Microfone do claude pelo rodapé: só vale abaixo da última régua (a base da caixa), ou nas
   // últimas linhas escritas se não há régua. O mesmo texto no meio da conversa não é gravação.
-  const GRAVANDO = /REC\s*·\s*tap to send/;
+  const GRAVANDO = /REC\s*·\s*tap to send|\blistening…/; // modo tap | modo hold (o do Atlas)
   const TRANSCREVENDO = /Transcribing…/;
   function estadoDoMicrofone(linhas) {
     let base = -1;
@@ -160,8 +180,8 @@
   // e TIFF ficam como caminho; e com um deles no meio, nenhum do grupo vira imagem).
   const ehImagem = (caminho) => /\.(png|jpe?g|gif|webp)$/i.test(String(caminho));
 
-  const api = { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, textoSalvar,
-    caixaDoClaude, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, VALIDADE_COLADA, AUSENCIA };
+  const api = { tempoRelativo, caminhosArrastados, atalho, pastaCurta, agruparCartoes, formatarDuracao, formatarTokens, textoSalvar,
+    caixaDoClaude, conteudoDaCaixa, estadoDoMicrofone, numerosDeImagem, ligarMiniaturas, ehImagem, VALIDADE_COLADA, AUSENCIA };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.AtlasUtil = api;
 })(globalThis);

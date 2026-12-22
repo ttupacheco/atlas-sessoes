@@ -131,7 +131,8 @@ function criarHistorico(caminho, agora = Date.now) {
 
 // Soma por grupo e as sessões que mais trabalharam no período. Vale o grupo atual da sessão
 // (undefined = sessão desconhecida, aí vale a cópia do registro). Grupo apagado vira Sem grupo.
-function resumir(registros, { desde, ate, grupoAtual, nomeAtual, nomesGrupos }) {
+// tokensDe(sessaoId): { novos, saida, cache } do período, ou undefined (ainda não lidos).
+function resumir(registros, { desde, ate, grupoAtual, nomeAtual, nomesGrupos, tokensDe = () => undefined }) {
   const porGrupo = new Map();
   const porSessao = new Map();
   let totalMs = 0;
@@ -155,12 +156,25 @@ function resumir(registros, { desde, ate, grupoAtual, nomeAtual, nomesGrupos }) 
     porSessao.set(r.sessaoId, s);
   }
 
+  // Cada sessão conta uma vez, no grupo da cópia mais recente.
+  let tokens = null;
+  const somar = (a, b) => ({ novos: a.novos + b.novos, saida: a.saida + b.saida, cache: a.cache + b.cache });
+  const gruposPorNome = new Map([...porGrupo.values()].map((g) => [g.nome, g]));
+  for (const s of porSessao.values()) {
+    const t = tokensDe(s.sessaoId);
+    if (!t) continue;
+    s.tokens = t;
+    tokens = tokens ? somar(tokens, t) : t;
+    const g = gruposPorNome.get(s.grupoNome);
+    g.tokens = g.tokens ? somar(g.tokens, t) : t;
+  }
+
   const porMs = (a, b) => b.ms - a.ms;
   const topSessoes = [...porSessao.values()].sort(porMs).slice(0, TOP).map((s) => {
     const nome = nomeAtual(s.sessaoId);
-    return { sessaoId: s.sessaoId, nome: nome === undefined ? s.nome : nome, grupoNome: s.grupoNome, ms: s.ms };
+    return { sessaoId: s.sessaoId, nome: nome === undefined ? s.nome : nome, grupoNome: s.grupoNome, ms: s.ms, ...(s.tokens ? { tokens: s.tokens } : {}) };
   });
-  return { totalMs, porGrupo: [...porGrupo.values()].sort(porMs), topSessoes };
+  return { totalMs, ...(tokens ? { tokens } : {}), porGrupo: [...porGrupo.values()].sort(porMs), topSessoes };
 }
 
 module.exports = { pedacosDoTurno, criarHistorico, resumir, DIAS_GUARDADOS };

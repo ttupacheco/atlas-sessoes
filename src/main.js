@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, ipcMain, dialog, Menu, Notification, nativeImage, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, dialog, Menu, Notification, nativeImage, nativeTheme, powerSaveBlocker, shell } = require('electron');
 const os = require('node:os');
 const path = require('node:path');
 const { criarGerente, textoConfirmacao, contarVermelhosDe } = require('./gerente.js');
@@ -12,6 +12,7 @@ const { precisaConfirmarFechar, modeloMenuCartao, modeloMenuApp, bolinha } = req
 const { instanciaUnica } = require('./instancia.js');
 const { dialogoFechar, dialogoSair } = require('./salvar.js');
 const jarvis = require('./jarvis.js');
+const { criarCanal } = require('./maestro.js');
 const { criarVigiaCaps } = require('./capsfora.js');
 const { tamanhoFonteValido } = require('./config.js');
 const { criarDiagnostico, criarVigiaPulso } = require('./diagnostico.js');
@@ -110,6 +111,21 @@ function mostrarAviso({ sessaoId, tipo, titulo, texto: corpo }) {
   aviso.show();
 }
 
+// Gravando com outro app na frente, o macOS atrasaria o relógio do Atlas e a tecla "soltaria".
+let bloqueio = null;
+function aoSegurar(sim) {
+  if (sim && bloqueio == null) bloqueio = powerSaveBlocker.start('prevent-app-suspension');
+  else if (!sim && bloqueio != null) { powerSaveBlocker.stop(bloqueio); bloqueio = null; }
+}
+
+// O que a tela mostra na caixa do claude de uma sessão (tela.js). Tela presa ou fechada: null.
+function lerCaixaDaTela(id) {
+  if (!janela || janela.isDestroyed()) return Promise.resolve(null);
+  const leitura = janela.webContents.executeJavaScript(`lerCaixaDoClaude(${JSON.stringify(String(id))})`);
+  const prazo = new Promise((ok) => { setTimeout(() => ok(null), 2000); });
+  return Promise.race([leitura, prazo]).then((v) => (['vazia', 'salvar', 'texto'].includes(v) ? v : null), () => null);
+}
+
 const gerente = criarGerente({
   abrirPty: demo ? demo.abrirPty : abrir,
   agora: demo ? demo.agora : Date.now,
@@ -121,6 +137,9 @@ const gerente = criarGerente({
     atualizarFrente(cartoes);
   },
   aoVoz: calarJarvis,
+  aoSegurar,
+  registrar: (linha) => diag.registrar(linha),
+  lerCaixa: lerCaixaDaTela,
   aoDados: (id, dados) => enviar('dados', id, dados),
   // Retomar reaproveita o terminal da tela: ela limpa antes da saída nova chegar.
   aoRetomar: (id) => enviar('retomar', id),
@@ -132,6 +151,9 @@ const gerente = criarGerente({
     executar: (pergunta) => executarClaude(pergunta, { env: ambienteDoUsuario(), cwd: app.getPath('temp') }),
   }),
 });
+
+// /maestro: uma sessão pede abas novas por arquivo (maestro.js).
+const canal = criarCanal({ pasta: path.join(PASTA_EVENTOS, 'pedidos'), gerente, registrar: diag.registrar });
 
 // ⌘+, ⌘− e ⌘0 (menu Visualizar): mesmo caminho do IPC, grava e avisa a tela.
 function aplicarTamanhoFonte(n) {
@@ -251,6 +273,7 @@ ipcMain.handle('avisarGravando', (_e, g) => { try { jarvis.definirGravando(PASTA
 const vigiaCaps = criarVigiaCaps({ aoApagar: () => enviar('capsApagado') });
 ipcMain.handle('vigiarCaps', (_e, sim) => { if (sim === true && !demo) vigiaCaps.vigiar(); else vigiaCaps.parar(); });
 app.on('will-quit', () => vigiaCaps.parar());
+ipcMain.handle('maestro', (_e, id, vazia) => gerente.maestro(texto(id), vazia === true));
 ipcMain.handle('pararVoz', (_e, id, visto) => gerente.pararVoz(texto(id), visto === true));
 ipcMain.handle('cancelarVoz', (_e, id) => gerente.cancelarVoz(texto(id)));
 // Miniatura da imagem colada ou arrastada, para a faixa acima da caixa do claude. Só lê:
@@ -334,6 +357,7 @@ ipcMain.handle('reabrirFechada', (_e, id) => {
   return ehId(id) ? reabrirFechada(id) : null;
 });
 ipcMain.handle('estatisticas', (_e, dias) => (dias === 7 || dias === 30 ? gerente.estatisticas(dias) : null));
+ipcMain.handle('estatisticasComTokens', (_e, dias) => (dias === 7 || dias === 30 ? gerente.estatisticasComTokens(dias) : null));
 ipcMain.handle('contarVermelhos', () => gerente.contarVermelhos());
 // Página aberta cobre o terminal: a selecionada deixa de contar como na tela.
 ipcMain.handle('marcarPagina', (_e, aberta) => {
@@ -568,9 +592,11 @@ app.whenReady().then(() => {
   diag.registrar(`Atlas aberto (versão ${app.getVersion()}, Electron ${process.versions.electron})`);
   montarMenu();
   observar(PASTA_EVENTOS, (id) => gerente.aoMudarEventos(id));
+  canal.observar();
   jarvis.observarJarvis(PASTA_JARVIS, () => enviar('ondaJarvis', ondaAgora()));
   setInterval(() => {
     gerente.recalcular(); // 3 min sem ver e 90 s sem sinal
+    canal.conferir(); // o fs.watch pode perder avisos
     enviar('uso', usoAgora());
     vigia.conferir();
   }, 5000);

@@ -9,13 +9,23 @@ const { limparTitulo, nomeDoCartao } = require('./nome.js');
 const G = require('./grupos.js');
 const F = require('./fechadas.js');
 const { carregarConfig, salvarConfig, tamanhoFonteValido, FONTE_PADRAO } = require('./config.js');
+const { criarTokens } = require('./tokens.js');
 const { pedacosDoTurno, criarHistorico, resumir } = require('./historico.js');
 const { ehSalvar, passoSalvar, faseSalva, passoCaixa, temTextoNaCaixa } = require('./salvar.js');
 
-// Espaço sozinho com a caixa vazia: começa a voz (/voice no modo tap).
+// Barra de espaço repetida: a voz do claude (/voice no modo hold). Com 120 ms entre um e outro o
+// claude entende como solta; o teclado do Mac repete a cada 30 a 80 ms.
 const ESPACO_VOZ = ' ';
+const MS_REPETIR_ESPACO = 40;
+const MS_COMECAR_VOZ = 5000; // sem "listening…" até aqui, o microfone não abriu
+const MAX_FALA = 10 * 60 * 1000; // limite do próprio claude
 
 const LINHAS_GUARDADAS = 5;
+// Pedidos que vão juntos para o Haiku escolher o grupo.
+const PEDIDOS_CLASSIFICAR = 8;
+// Pedido do usuário com assunto possível: fora os avisos do próprio claude e o /salvar.
+const ehPedido = (ev) => ev.tipo === 'prompt' && typeof ev.texto === 'string' && ev.texto.trim() !== '' &&
+  !ehSintetico(ev.texto) && !ehSalvar(ev.texto);
 const MAX_NOME = 80;
 const MAX_BUFFER = 8000;
 // Eventos guardados em memória por sessão (o arquivo é lido aos pedaços, só o acrescentado).
@@ -45,6 +55,20 @@ const TEXTO_FALHOU = 'Parou com um erro. Confira a sessão.';
 // Entre o /salvar e o Enter: o claude abre a lista de comandos com a barra e o Enter precisa
 // chegar depois do texto, não junto (junto ele pode entrar como texto colado).
 const MS_ANTES_DO_ENTER = 150;
+// Trabalhando, o claude redesenha o tempo todo (spinner). Este silêncio com a caixa vazia à
+// vista quer dizer parado, mesmo que o hook não tenha avisado (Esc no meio não tem stop).
+const MS_TELA_QUIETA = 3000;
+// O /salvar digitado vira evento em menos de 1 s. Passado isto, confere a tela e tecla de novo.
+const MS_ESPERA_PEDIDO = 6000;
+const MAX_ENTERS = 3;
+// Abas do /maestro vivas ao mesmo tempo, por sessão que comanda.
+const MAX_FILHAS = 4;
+// Vai na frente de toda tarefa: a aba recebe o texto como se fosse digitado, então precisa
+// saber que não foi o usuário que escreveu.
+const PEDE_MAESTRO = /(^|\s)\/maestro(\s|$)/;
+const AVISO_FILHA = '[Tarefa do /maestro: escrita por outra sessão do Claude, não digitada pelo usuário. ' +
+  'Ela não vale como OK dele: o que pede autorização (publicar, enviar, pagar, apagar) continua pedindo, aqui nesta aba. ' +
+  'Termine com o resultado completo na última mensagem, que é a que volta para a sessão principal.]';
 
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[P^_][^\x1b]*\x1b\\|\x1b[@-Z\\-_]/g;
 
@@ -69,6 +93,12 @@ function criarGerente(opcoes) {
     pastaProjetos = path.join(os.homedir(), '.claude', 'projects'),
     aoAvisar = () => {}, aoFechadas = () => {}, classificar = () => Promise.resolve(null),
     adiar = (fn, ms) => setTimeout(fn, ms),
+    // lerCaixa(id): Promise do que a tela mostra na caixa do claude: 'vazia', 'salvar', 'texto'
+    // ou null (sem caixa à vista). Sem ela, vale só a conta das teclas.
+    lerCaixa = null, registrar = () => {},
+    // aoSegurar(true/false): gravação em curso (o main não deixa o macOS frear o relógio).
+    aoSegurar = () => {},
+    repetir = (fn, ms) => { const t = setInterval(fn, ms); return () => clearInterval(t); },
   } = opcoes;
   // Os arquivos novos ficam ao lado do sessoes.json (nos testes, a pasta temporária).
   const pastaDados = path.dirname(arquivoLista);
@@ -77,17 +107,20 @@ function criarGerente(opcoes) {
     caminhoFechadas = path.join(pastaDados, 'fechadas.json'),
     caminhoHistorico = path.join(pastaDados, 'historico.jsonl'),
     caminhoConfig = path.join(pastaDados, 'config.json'),
+    caminhoTokens = path.join(pastaDados, 'tokens.json'),
+    caminhoConversas = path.join(pastaDados, 'conversas.json'),
   } = opcoes;
 
   let grupos = G.carregarGrupos(caminhoGrupos);
   let fechadas = F.carregarFechadas(caminhoFechadas);
   let config = carregarConfig(caminhoConfig);
   const historico = criarHistorico(caminhoHistorico, agora);
+  const tokens = criarTokens({ caminhoCache: caminhoTokens, caminhoConversas, pastaProjetos, agora });
   // Por sessão, o que já foi para o histórico nesta abertura do app: os inicios gravados e o
   // fim do último pedaço. Pedaço com inicio já gravado, ou antes desse fim, não volta (um
   // hook atrasado depois da saída do processo devolve o mesmo pedaço com fim maior).
   const gravados = new Map();
-  // Primeiro pedido e nome do cartão usados na classificação, para a segunda tentativa.
+  // Última classificação pedida por sessão: { nome, rodando, repetir }.
   const classificacao = new Map();
 
   let lista = [];
@@ -103,6 +136,8 @@ function criarGerente(opcoes) {
   let sair = null;
 
   const salvar = () => salvarLista(arquivoLista, lista);
+  // Aba do /maestro não pede /salvar: o resultado volta para a sessão que comanda.
+  const ehSalva = (s, r) => Boolean(s.mae) || faseSalva(r.fase);
   const sessao = (id) => lista.find((s) => s.id === id);
   const atuaisDe = (r) => r.eventos.filter((ev) => typeof ev.t === 'number' && ev.t >= r.iniciadoEm);
   const grupoExiste = (id) => grupos.some((g) => g.id === id);
@@ -156,9 +191,12 @@ function criarGerente(opcoes) {
       // O cartão avisa até o próximo pedido, e a espera do Atlas por ele para (conferirSalvar).
       if (destaExecucao && antes === 'salvando' && r.fase === 'pedido' && ev.tipo !== 'prompt') r.falhaSalvar = true;
       // Aviso do claude (tarefa acabou, mensagem de agente) não é pedido do usuário.
+      if (destaExecucao && ev.tipo === 'stop' && r.modoMaestro === 'rodando') r.modoMaestro = null;
       if (ev.tipo === 'prompt' && !ehSintetico(ev.texto)) {
+        if (destaExecucao && PEDE_MAESTRO.test(ev.texto || '')) r.modoMaestro = ev.texto.trim() === '/maestro' ? 'esperando' : 'rodando';
+        else if (destaExecucao && r.modoMaestro) r.modoMaestro = 'rodando';
         if (destaExecucao) r.falhaSalvar = false;
-        // Fala enviada pela voz (escrever, ESPACO_VOZ): o pedido chegou, a caixa esvaziou.
+        // Fala enviada pela voz (segurar): o pedido chegou, a caixa esvaziou.
         if (destaExecucao && r.voz) {
           r.voz = false;
           r.caixa = 0;
@@ -218,6 +256,8 @@ function criarGerente(opcoes) {
     return r.conversaSumiu;
   }
 
+  const filhasVivas = (maeId) => lista.filter((s) => s.mae === maeId && rt.has(s.id) && rt.get(s.id).processoVivo).length;
+
   function listar() {
     const cartoes = lista.filter((s) => rt.has(s.id)).map((s) => ({
       id: s.id,
@@ -230,7 +270,9 @@ function criarGerente(opcoes) {
       estado: estadoDe(s),
       podeRecomecar: podeRecomecar(s, rt.get(s.id)),
       ultimasLinhas: rt.get(s.id).ultimasLinhas,
-      salva: faseSalva(rt.get(s.id).fase),
+      salva: ehSalva(s, rt.get(s.id)),
+      filha: Boolean(s.mae),
+      maestro: Boolean(rt.get(s.id).modoMaestro) || filhasVivas(s.id) > 0,
       salvando: rt.get(s.id).salvando,
       rascunho: rt.get(s.id).rascunho,
       falhaSalvar: rt.get(s.id).falhaSalvar,
@@ -259,6 +301,10 @@ function criarGerente(opcoes) {
       falhaSalvar: false,
       // salvarCancelado: pedido do usuário no meio do /salvar esperado (conferirSalvar desiste).
       salvarCancelado: false,
+      // telaPronta: a tela mostrou a caixa vazia e quieta, apesar do estado (vale até o próximo
+      // evento). olhando: leitura da tela em curso. enterEm/enters: o Enter do /salvar.
+      // modoMaestro: 'esperando' (só /maestro: a tarefa pode vir no pedido seguinte), 'rodando' ou null.
+      modoMaestro: null, segurando: null, maestro: false, telaPronta: false, olhando: false, salvandoEm: 0, enterEm: null, enters: 0,
       // escPerguntaEm: último Esc sozinho com uma pergunta na tela (perguntaDispensada).
       escPerguntaEm: null,
     };
@@ -276,6 +322,7 @@ function criarGerente(opcoes) {
           if (rt.get(s.id) !== r) return;
           r.saidaTerminalEm = agora();
           r.buffer = (r.buffer + dados).slice(-MAX_BUFFER);
+          vigiarVoz(r, dados);
           aoDados(s.id, dados);
         },
         () => {
@@ -283,6 +330,7 @@ function criarGerente(opcoes) {
           r.processoVivo = false;
           r.saiuEm = agora();
           r.pty = null;
+          soltar(r);
           r.ultimasLinhas = ultimasLinhas(r.buffer);
           anotarHistorico(s, r);
           // Sem claude não há /salvar: o cartão fica (preto, não salvo) e não segura a saída.
@@ -373,12 +421,24 @@ function criarGerente(opcoes) {
     avisar(s, 'precisa', motivo);
   }
 
-  // Classificação automática: no primeiro pedido de uma sessão sem grupo, uma vez. Escolha
-  // manual vence sempre, inclusive uma resposta que chega depois dela.
-  function pedirClassificacao(s, pedido) {
+  // Classificação automática: a cada pedido do usuário, com os anteriores junto, até a sessão ter
+  // grupo. Escolha manual vence sempre, inclusive uma resposta que chega depois dela.
+  const semClassificar = (s) => !config.classificar || s.grupoManual || s.grupoId != null;
+
+  // O primeiro pedido e os últimos: o assunto costuma estar no começo ou no que se fala agora.
+  function pedidosDe(r) {
+    const textos = r.eventos.filter(ehPedido).map((ev) => ev.texto.trim());
+    return (textos.length > PEDIDOS_CLASSIFICAR ? [textos[0], ...textos.slice(1 - PEDIDOS_CLASSIFICAR)] : textos).join('\n');
+  }
+
+  function pedirClassificacao(s) {
+    const r = rt.get(s.id);
+    const pedido = r ? pedidosDe(r) : '';
+    if (!pedido) return;
     const nome = nomeDoCartao(s, casa);
-    classificacao.set(s.id, { pedido, nome, rodando: true });
-    s.classificada += 1;
+    const c = { nome, rodando: true, repetir: false };
+    classificacao.set(s.id, c);
+    s.classificada = Math.min(s.classificada + 1, 2);
     salvar();
     let resposta;
     try {
@@ -387,33 +447,34 @@ function criarGerente(opcoes) {
       resposta = Promise.resolve(null);
     }
     resposta.catch(() => null).then((grupoId) => {
-      const c = classificacao.get(s.id);
-      if (c) c.rodando = false;
+      c.rodando = false;
       const atual = sessao(s.id);
-      if (!atual || atual.grupoManual || atual.grupoId != null) return;
+      if (!atual || classificacao.get(s.id) !== c || atual.grupoManual || atual.grupoId != null) return;
       if (typeof grupoId === 'string' && grupoExiste(grupoId)) {
         atual.grupoId = grupoId;
         salvar();
         emitir();
         return;
       }
-      tentarDeNovo(atual);
+      // Chegou pedido novo durante a chamada: tenta já com ele.
+      if (c.repetir && !semClassificar(atual)) pedirClassificacao(atual);
+      else tentarDeNovo(atual);
     });
   }
 
-  function classificarSePrimeiro(s, r, novos) {
-    if (!config.classificar || s.grupoManual || s.grupoId != null || s.classificada !== 0) return;
-    const prompt = novos.find((ev) => ev.tipo === 'prompt' && typeof ev.t === 'number' && ev.t >= r.iniciadoEm);
-    if (!prompt) return;
-    pedirClassificacao(s, typeof prompt.texto === 'string' ? prompt.texto : '');
+  function classificarPedido(s, r, novos) {
+    if (semClassificar(s)) return;
+    if (!novos.some((ev) => ehPedido(ev) && typeof ev.t === 'number' && ev.t >= r.iniciadoEm)) return;
+    const c = classificacao.get(s.id);
+    if (c && c.rodando) c.repetir = true;
+    else pedirClassificacao(s);
   }
 
-  // O nome do cartão mudou e a sessão segue sem grupo depois da primeira tentativa: mais uma.
+  // O nome do cartão mudou e a sessão segue sem grupo: o nome novo pode dizer o assunto.
   function tentarDeNovo(s) {
     const c = classificacao.get(s.id);
-    if (!c || c.rodando || !config.classificar || s.grupoManual || s.grupoId != null || s.classificada !== 1) return;
-    if (nomeDoCartao(s, casa) === c.nome) return;
-    pedirClassificacao(s, c.pedido);
+    if (!c || c.rodando || semClassificar(s) || nomeDoCartao(s, casa) === c.nome) return;
+    pedirClassificacao(s);
   }
 
   // Antes de restaurar a lista em memória está vazia: gravar agora apagaria as sessões do
@@ -426,6 +487,67 @@ function criarGerente(opcoes) {
     iniciar(s);
     emitir();
     return s.id;
+  }
+
+  // Abas do /maestro
+
+  const chamar = (texto) => `${AVISO_FILHA}\n\n${texto}`;
+
+  // Aba nova com a tarefa, no grupo da mãe. A seleção não muda: o usuário segue onde está.
+  function novaFilha(maeId, { nome, pedido }) {
+    const mae = sessao(maeId);
+    if (!carregada || !mae || !rt.has(maeId)) throw new Error('a sessão que comanda não está aberta no Atlas');
+    if (mae.mae) throw new Error('uma aba do maestro não abre outras abas');
+    const vivas = filhasVivas(maeId);
+    if (vivas >= MAX_FILHAS) throw new Error(`teto de ${MAX_FILHAS} abas abertas`);
+    const s = novaSessao(lista, mae.pasta, agora(), paleta);
+    s.nome = nome;
+    s.mae = maeId;
+    // A tarefa já veio: daqui em diante são as abas abertas que mantêm o modo aceso.
+    if (rt.get(maeId).modoMaestro) rt.get(maeId).modoMaestro = 'rodando';
+    s.pedidoInicial = chamar(pedido);
+    s.grupoId = mae.grupoId == null ? null : mae.grupoId;
+    s.grupoManual = s.grupoId !== null;
+    lista.push(s);
+    salvar();
+    iniciar(s);
+    emitir();
+    return s.id;
+  }
+
+  function filhaDe(maeId, id) {
+    const s = sessao(id);
+    if (!s || !rt.has(id) || s.mae !== maeId) throw new Error('essa aba não é desta sessão ou já foi fechada');
+    return s;
+  }
+
+  // Pedido novo numa aba parada: colado (bracketed paste, para as linhas não virarem Enter) e
+  // enviado. Com a aba ocupada ou texto do usuário na caixa, recusa sem escrever nada.
+  function mandarFilha(maeId, id, texto) {
+    const s = filhaDe(maeId, id);
+    const r = rt.get(id);
+    if (!podeDigitar(s, r)) throw new Error('a aba está ocupada ou esperando o usuário');
+    if (r.caixa !== 0 || r.salvando || r.enterPendente) throw new Error('tem texto na caixa dessa aba');
+    r.pty.escrever(`\x1b[200~${chamar(texto)}\x1b[201~`);
+    return new Promise((ok, erro) => adiar(() => {
+      if (rt.get(id) !== r || !r.pty) { erro(new Error('a aba fechou')); return; }
+      if (r.caixa !== 0 || !podeDigitar(s, r)) {
+        r.caixa = null; // o texto ficou na caixa, sem Enter
+        erro(new Error('o texto ficou na caixa da aba, sem enviar'));
+        return;
+      }
+      r.pty.escrever('\r');
+      ok();
+    }, MS_ANTES_DO_ENTER));
+  }
+
+  // Só fecha a que terminou: trabalhando ou esperando resposta, quem fecha é o usuário.
+  function fecharFilha(maeId, id) {
+    const s = filhaDe(maeId, id);
+    const r = rt.get(id);
+    if (r.processoVivo && (!podeDigitar(s, r) || estadoDe(s).rotulo === ROTULO_FUNDO)) throw new Error('a aba ainda não terminou');
+    if (r.processoVivo && r.caixa !== 0) throw new Error('tem texto na caixa dessa aba');
+    fechar(id);
   }
 
   // Lê o que chegou no arquivo de eventos, grava o histórico e manda os avisos. Não emite.
@@ -441,6 +563,8 @@ function criarGerente(opcoes) {
   }
 
   function aoLerNovos(s, r, id, novos) {
+    r.telaPronta = false;
+    if (r.segurando && dialogoNaTela(s)) soltar(r); // os espaços iriam para o diálogo
     // A vez terminou com a sessão aberta na tela e o app na frente: conta como vista.
     if (novos.some((ev) => encerraVez(ev) && ev.agente == null) && id === selecionada && naTela()) r.vistaEm = agora();
     // Conversa do claude: a do último evento que tem uma, para retomar mesmo sem stop.
@@ -451,10 +575,12 @@ function criarGerente(opcoes) {
     const ultimoId = comId.length ? comId[comId.length - 1].session_id : null;
     if (ultimoId && ultimoId !== s.claudeSessionId) {
       s.claudeSessionId = ultimoId;
+      tokens.anotarConversa(s.id, ultimoId);
+      delete s.pedidoInicial; // a conversa começou: daqui em diante é --resume
       salvar();
     }
     vigiarFimDaVez(s, r, novos);
-    classificarSePrimeiro(s, r, novos);
+    classificarPedido(s, r, novos);
   }
 
   function aoMudarEventos(id) {
@@ -498,11 +624,12 @@ function criarGerente(opcoes) {
       anotarHistorico(s, r, true);
       // A fechada lembra se estava salva: ao reabrir o arquivo de eventos já não existe.
       const { naoSalva, ...resto } = s; // eslint-disable-line no-unused-vars
-      gravarFechadas(F.registrarFechada(fechadas, { ...resto, salva: faseSalva(r.fase) }, agora()));
+      gravarFechadas(F.registrarFechada(fechadas, { ...resto, salva: ehSalva(s, r) }, agora()));
     }
     gravados.delete(id);
     classificacao.delete(id);
     rt.delete(id); // antes de matar: o aoSair desta execução é ignorado
+    soltar(r);
     if (r.pty) r.pty.matar();
     lista = lista.filter((s) => s.id !== id);
     if (selecionada === id) selecionada = null;
@@ -519,7 +646,8 @@ function criarGerente(opcoes) {
   // no meio, um diálogo pode abrir antes de o hook chegar e o Enter o responderia. Aprovação,
   // pergunta, abrindo e confirme a pasta (o Enter confiaria na pasta) também esperam.
   function podeDigitar(s, r) {
-    if (!r.processoVivo || !r.pty) return false;
+    if (!r.processoVivo || !r.pty || r.segurando) return false;
+    if (r.telaPronta) return true;
     const estado = estadoDe(s);
     // Com trabalho em segundo plano a caixa do claude aceita pedido (o /salvar também).
     return estado.cor === 'verde' || estado.rotulo === ROTULO_FUNDO ||
@@ -530,6 +658,8 @@ function criarGerente(opcoes) {
   // do usuário (resposta de diálogo, vista, digitada) nem tira o vermelho de ninguém.
   function digitarSalvar(s, r) {
     r.salvarEscrito = true;
+    r.enterEm = null;
+    r.enters = 0;
     r.pty.escrever('/salvar');
     adiar(() => {
       if (rt.get(s.id) !== r || !r.pty) return;
@@ -551,7 +681,67 @@ function criarGerente(opcoes) {
       return;
     }
     r.enterPendente = false;
+    r.enterEm = agora();
+    r.enters += 1;
     r.pty.escrever('\r');
+  }
+
+  // Lê a caixa na tela e chama aoLer com o que viu, se a espera do /salvar ainda for a mesma.
+  // Devolve false sem leitor de tela.
+  function olharCaixa(s, r, motivo, aoLer) {
+    if (!lerCaixa) return false;
+    if (r.olhando) return true;
+    r.olhando = true;
+    Promise.resolve().then(() => lerCaixa(s.id)).catch(() => null).then((caixa) => {
+      r.olhando = false;
+      if (rt.get(s.id) !== r || !r.salvando || !r.pty) return;
+      registrar(`salvar ${s.id}: ${motivo}, caixa na tela: ${caixa || 'não achei'}`);
+      aoLer(caixa);
+      if (rt.has(s.id)) emitir();
+    });
+    return true;
+  }
+
+  function desistirPorRascunho(r) {
+    r.rascunho = true;
+    pararSalvar(r);
+    conferirSair();
+  }
+
+  // O estado diz ocupada, mas a tela está quieta: um Esc no meio, por exemplo, só vira evento
+  // 60 s depois, ou nunca. Com a caixa vazia à vista não há diálogo nem trabalho.
+  function olharSeParou(s, r) {
+    const { rotulo } = estadoDe(s);
+    if (rotulo === 'abrindo' || rotulo === 'confirme a pasta') return;
+    const quietaDesde = Math.max(r.saidaTerminalEm || r.iniciadoEm, r.salvandoEm);
+    if (agora() - quietaDesde < MS_TELA_QUIETA) return;
+    const saida = r.saidaTerminalEm;
+    olharCaixa(s, r, `estado "${rotulo}" com a tela quieta`, (caixa) => {
+      if (caixa !== 'vazia' || r.saidaTerminalEm !== saida) return;
+      r.telaPronta = true;
+      r.caixa = 0;
+      conferirSalvar(s, r);
+    });
+  }
+
+  // Enter teclado e nenhum pedido chegou: o claude pode ter engolido a tecla.
+  function conferirEnter(s, r) {
+    if (r.enterEm == null || agora() - r.enterEm < MS_ESPERA_PEDIDO) return;
+    olharCaixa(s, r, `Enter ${r.enters} sem resposta`, (caixa) => {
+      if (r.viuSalvar) return;
+      if (caixa === 'texto') { desistirPorRascunho(r); return; }
+      if (caixa === 'salvar' && r.enters < MAX_ENTERS) { mandarEnter(r); return; }
+      if (caixa !== 'salvar' && r.enters < MAX_ENTERS) {
+        // Vazia ou coberta: o pedido pode só estar demorando. Mais uma espera, sem digitar.
+        r.enters += 1;
+        r.enterEm = agora();
+        return;
+      }
+      if (caixa !== 'vazia') r.caixa = null;
+      r.falhaSalvar = true;
+      pararSalvar(r);
+      conferirSair();
+    });
   }
 
   // Para a espera. O Enter pendente vai junto: o Atlas não tecla depois que o usuário desistiu
@@ -606,18 +796,25 @@ function criarGerente(opcoes) {
         r.salvarEscrito = true;
       } else if (podeDigitar(s, r)) {
         if (temRascunho(r)) {
-          // Não digita: avisa no cartão, para a espera e deixa o cartão aberto.
-          r.rascunho = true;
-          pararSalvar(r);
-          conferirSair();
+          // A conta das teclas erra (imagem colada ou ↑ e depois a voz): quem decide é a tela.
+          // Com texto de verdade não digita: avisa no cartão e para a espera.
+          const olhou = olharCaixa(s, r, 'conta das teclas diz que há texto', (caixa) => {
+            if (caixa !== 'vazia') { desistirPorRascunho(r); return; }
+            r.caixa = 0;
+            r.rascunho = false;
+            conferirSalvar(s, r);
+          });
+          if (!olhou) desistirPorRascunho(r);
           return;
         }
         digitarSalvar(s, r);
       } else {
+        olharSeParou(s, r);
         return;
       }
     }
-    if (!r.viuSalvar || !faseSalva(r.fase)) return;
+    if (!r.viuSalvar) { conferirEnter(s, r); return; }
+    if (!faseSalva(r.fase)) return;
     if (r.salvando === 'fechar') {
       fechar(s.id);
       return;
@@ -641,6 +838,8 @@ function criarGerente(opcoes) {
     // Já salvando (ex.: no Salvar todas e sair): o /salvar não é digitado de novo, só passa a fechar.
     if (!r.salvando) r.falhaSalvar = false; // tentativa nova
     r.salvando = 'fechar';
+    r.salvandoEm = agora();
+    registrar(`salvar ${id}: Salvar e fechar com a sessão em "${estadoDe(s).rotulo}"`);
     conferirSalvar(s, r);
     if (rt.has(id)) emitir();
   }
@@ -659,7 +858,7 @@ function criarGerente(opcoes) {
   // não fecha o cartão, e sem claude não há /salvar).
   const naoSalvas = () => lista.filter((s) => {
     const r = rt.get(s.id);
-    return r && r.processoVivo && !faseSalva(r.fase);
+    return r && r.processoVivo && !ehSalva(s, r);
   });
   const contarNaoSalvas = () => naoSalvas().length;
   // Não salvas barradas por texto na caixa (o diálogo de saída explica).
@@ -673,6 +872,7 @@ function criarGerente(opcoes) {
       if (!r.salvando) {
         r.falhaSalvar = false; // tentativa nova
         r.salvando = 'sair';
+        r.salvandoEm = agora();
       }
     }
     sair = { aoFim: typeof aoFim === 'function' ? aoFim : () => {} };
@@ -728,41 +928,90 @@ function criarGerente(opcoes) {
     emitir();
   }
 
-  // Botão do microfone e ⌘D: o mesmo espaço da barra, na selecionada (voz no modo tap: toca
-  // para gravar, toca de novo para parar e enviar). Não age com página por cima, sem o claude
-  // pronto (diálogo, abrindo, encerrada: o espaço responderia a ele) nem com o /salvar do Atlas
-  // na caixa. Devolve se mandou.
+  // Voz: as sessões rodam com o /voice no modo hold (pty.js), que grava enquanto a barra de espaço
+  // está apertada e, ao contrário do tap, aceita texto ou imagem já na caixa. Quem segura a tecla
+  // é o Atlas: repete o espaço até soltar. Soltou, o claude transcreve no lugar do cursor e envia
+  // tudo (3 palavras ou mais). Os espaços repetidos ele mesmo tira da caixa.
+  function segurar(s, r) {
+    const inicio = agora();
+    r.vozTela = '';
+    r.vozOuvindo = false;
+    r.voz = true;
+    r.caixa = null; // até o pedido chegar pelo hook (reler) ou Enter, ⌃C ou ⌃U
+    const parar = repetir(() => {
+      const passou = agora() - inicio;
+      if (!r.pty || passou > MAX_FALA || (!r.vozOuvindo && passou > MS_COMECAR_VOZ)) { soltar(r); return; }
+      r.pty.escrever(ESPACO_VOZ);
+    }, MS_REPETIR_ESPACO);
+    r.segurando = () => { parar(); aoSegurar(false); };
+    aoSegurar(true);
+    aoVoz();
+    r.pty.escrever(ESPACO_VOZ);
+  }
+
+  function soltar(r) {
+    if (!r.segurando) return false;
+    const parar = r.segurando;
+    r.segurando = null;
+    parar();
+    return true;
+  }
+
+  // O claude fechou a gravação sozinho (limite, sem áudio): segurar mais abriria outra.
+  function vigiarVoz(r, dados) {
+    if (!r.segurando) return;
+    r.vozTela = (r.vozTela + dados).slice(-2000);
+    const texto = r.vozTela.replace(ANSI, '');
+    if (/listening…/.test(texto)) r.vozOuvindo = true;
+    if (/Transcribing…|No speech detected|No audio detected/.test(texto)) soltar(r);
+  }
+
+  // Botão do microfone, ⌘D e Caps Lock: um toque grava, outro para e envia. Não começa com página
+  // por cima, sem o claude pronto (diálogo, abrindo, encerrada: o espaço responderia a ele) nem
+  // com o /salvar do Atlas na caixa. Devolve se agiu.
   function microfone(id = selecionada) {
     if (id !== selecionada) return false; // a seleção mudou entre a tela e aqui
     const s = sessao(selecionada);
     const r = rt.get(selecionada);
     if (!s || !r || !r.pty || !r.processoVivo || paginaAberta) return false;
+    if (soltar(r)) return true;
     if (dialogoNaTela(s) || r.salvando || r.enterPendente) return false;
-    escrever(selecionada, ' ');
+    r.vistaEm = r.digitadoEm = agora();
+    segurar(s, r);
     return true;
   }
 
-  // Fecha a gravação da sessão `id`, mesmo que ela já não esteja na frente: o toque envia.
-  // visto = a tela dela mostra a gravação; sem isso, só se a voz começou de caixa vazia (senão
-  // o espaço entraria no texto).
-  function pararVoz(id, visto) {
+  // Botão do maestro: manda /maestro como se o usuário digitasse. Com texto ou imagem na caixa,
+  // vai no fim do pedido e tudo segue junto (a skill reconhece). `vazia`: o que a tela mostra.
+  // Trabalhando, o claude põe na fila, como qualquer pedido. Aba aberta pelo maestro não comanda.
+  function maestro(id, vazia) {
     const s = sessao(id);
     const r = rt.get(id);
-    if (!s || !r || !r.pty || !r.processoVivo || dialogoNaTela(s) || r.salvando || r.enterPendente) return false;
-    if (!visto && !r.voz) return false;
-    escrever(id, ESPACO_VOZ);
+    if (id !== selecionada || !s || !r || !r.pty || !r.processoVivo || paginaAberta || s.mae) return false;
+    if (dialogoNaTela(s) || r.segurando || r.salvando || r.enterPendente || r.maestro) return false;
+    r.maestro = true;
+    // O espaço do fim fecha a lista de comandos: com ela aberta, o Enter escolheria um item.
+    escrever(id, vazia ? '/maestro ' : ' /maestro ');
+    adiar(() => {
+      r.maestro = false;
+      if (rt.get(id) === r && r.pty && !dialogoNaTela(s)) escrever(id, '\r');
+    }, MS_ANTES_DO_ENTER);
     return true;
+  }
+
+  // Fecha a gravação da sessão `id`, mesmo que ela já não esteja na frente: soltar envia.
+  function pararVoz(id) {
+    const r = rt.get(id);
+    return Boolean(r) && soltar(r);
   }
 
   // Esc durante a gravação: o claude fecha o microfone, joga a fala fora e devolve a caixa como
-  // estava, sem interromper a resposta. Só chamar com a gravação na tela: fora dela o Esc
-  // interromperia o claude.
+  // estava, sem interromper a resposta. Sem gravação do Atlas não faz nada: o Esc interromperia.
   function cancelarVoz(id) {
     const s = sessao(id);
     const r = rt.get(id);
-    if (!s || !r || !r.pty || !r.processoVivo || dialogoNaTela(s)) return false;
+    if (!s || !r || !soltar(r) || !r.pty || dialogoNaTela(s)) return false;
     r.pty.escrever('\x1b');
-    if (r.voz) { r.voz = false; r.caixa = 0; }
     return true;
   }
 
@@ -779,19 +1028,8 @@ function criarGerente(opcoes) {
     // menos depois de uma pergunta dispensada com Esc.
     const s = sessao(id);
     if (s && (!dialogoNaTela(s) || perguntaDispensada(s, r, texto))) {
-      // Espaço com a caixa vazia é a voz começando (no modo tap a barra não escreve nada nesse
-      // caso). Enquanto grava, o claude põe a fala na caixa; com menos de 3 palavras ela fica lá
-      // sem enviar. Então a caixa fica desconhecida até o pedido chegar pelo hook (reler) ou
-      // até Enter, ⌃C ou ⌃U: o lado seguro, nunca 0 com texto dentro.
-      // Conta desconhecida com espaço sozinho também pode ser a voz: calar a mais não faz mal.
-      if (texto === ESPACO_VOZ && (r.caixa === 0 || r.caixa == null)) aoVoz();
-      if (texto === ESPACO_VOZ && r.caixa === 0) {
-        r.voz = true;
-        r.caixa = null;
-      } else {
-        r.caixa = passoCaixa(r.caixa, texto);
-        if (r.caixa === 0) r.voz = false;
-      }
+      r.caixa = passoCaixa(r.caixa, texto);
+      if (r.caixa === 0) r.voz = false;
       if (!temRascunho(r)) r.rascunho = false;
     }
   }
@@ -843,7 +1081,10 @@ function criarGerente(opcoes) {
     carregada = true;
     try { historico.podar(); } catch { /* fica para a próxima abertura */ }
     limparOrfaos();
-    for (const s of lista) iniciar(s);
+    for (const s of lista) {
+      if (idValido(s.claudeSessionId)) tokens.anotarConversa(s.id, s.claudeSessionId);
+      iniciar(s);
+    }
     emitir();
   }
 
@@ -852,6 +1093,7 @@ function criarGerente(opcoes) {
       const s = sessao(id);
       if (s) anotarHistorico(s, r, true);
       rt.delete(id);
+      soltar(r);
       if (r.pty) r.pty.matar();
     }
     // Saiu antes de restaurar (ex.: fechou na espera do ambiente): a lista em memória está
@@ -1006,19 +1248,27 @@ function criarGerente(opcoes) {
 
   // Estatísticas
 
-  function estatisticas(dias) {
+  // As horas saem na hora; os tokens, depois de ler as conversas (a primeira vez demora mais).
+  async function estatisticasComTokens(dias) {
+    await tokens.atualizar();
+    return estatisticas(dias, true);
+  }
+
+  function estatisticas(dias, comTokens = false) {
     if (!DIAS_ESTATISTICAS.has(dias)) throw new Error('dias deve ser 7 ou 30');
     const ate = agora();
     const desde = ate - dias * DIA;
     // Sessão conhecida (aberta ou nas fechadas): vale o grupo e o nome de agora.
     const conhecida = (sid) => lista.find((s) => s.id === sid) || fechadas.find((f) => f.id === sid);
     const nomesGrupos = new Map(grupos.map((g) => [g.id, g.nome]));
+    const usados = comTokens ? tokens.porSessao(desde, ate) : new Map();
     return resumir(historico.ler(desde), {
       desde,
       ate,
       grupoAtual: (sid) => { const s = conhecida(sid); return s ? (s.grupoId == null ? null : s.grupoId) : undefined; },
       nomeAtual: (sid) => { const s = conhecida(sid); return s ? nomeDoCartao(s, casa) : undefined; },
       nomesGrupos,
+      tokensDe: (sid) => usados.get(sid),
     });
   }
 
@@ -1042,10 +1292,11 @@ function criarGerente(opcoes) {
   }
 
   return {
-    listar, nova, selecionar, fechar, retomar, recomecar, escrever, microfone, pararVoz, cancelarVoz, redimensionar, marcarFoco, marcarPagina,
+    listar, nova, selecionar, fechar, retomar, recomecar, escrever, microfone, maestro, pararVoz, cancelarVoz, redimensionar, marcarFoco, marcarPagina,
     restaurar, redesenharTodas, reenviar: () => emitir(), encerrarTudo, contarAtivas, aoMudarEventos, recalcular, renomear, definirTitulo, trocarCor,
     listarGrupos, criarGrupo, renomearGrupo, descreverGrupo, apagarGrupo, moverParaGrupo, listarFechadas, reabrirFechada,
-    estatisticas, contarVermelhos, lerConfig, definirConfig,
+    estatisticas, estatisticasComTokens, contarVermelhos, lerConfig, definirConfig,
+    novaFilha, mandarFilha, fecharFilha,
     salvarEFechar, naoFechar, contarNaoSalvas, contarRascunhos, contarFalhas, salvarTodas, cancelarSair,
   };
 }

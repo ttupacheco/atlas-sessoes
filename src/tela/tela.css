@@ -82,6 +82,7 @@ kbd { font: 11px var(--fonte-ui); color: var(--dica); }
   user-select: text; cursor: text;
 }
 .cartao__editar::placeholder { color: var(--pedra); }
+.cartao__filha { flex-shrink: 0; font-size: 13px; color: var(--apagado); }
 .cartao__tempo { flex-shrink: 0; font-size: 12px; color: var(--apagado); font-variant-numeric: tabular-nums; }
 .cartao__estado { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 500; }
 .cartao__rotulo { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--suave); }
@@ -183,6 +184,10 @@ kbd { font: 11px var(--fonte-ui); color: var(--dica); }
   width: 40px; height: 40px; padding: 0; border: 1px solid var(--linha-forte); border-radius: 50%;
   background: var(--painel-alto); color: var(--nevoa); cursor: pointer;
 }
+.botao-maestro { right: 70px; }
+/* Contorno da cor do botão: separa o Claude da frente dos dois de trás. */
+.maestro-frente { stroke: var(--painel-alto); stroke-width: 1; paint-order: stroke; }
+.botao-maestro--ativo .maestro-frente { fill: #d97757; } /* modo ativo: a única cor, a do Claude */
 .botao-microfone[hidden] { display: none; }
 .botao-microfone:hover { color: var(--texto); border-color: var(--pedra); }
 .botao-microfone:disabled { opacity: .5; cursor: default; }
@@ -356,7 +361,7 @@ kbd { font: 11px var(--fonte-ui); color: var(--dica); }
 .segmentos__item[aria-checked="true"] { background: var(--carvao); color: var(--texto); }
 
 .barras { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
-.barras__linha { display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr) 60px; align-items: center; column-gap: 14px; padding: 7px 0; border-top: 1px solid var(--linha); }
+.barras__linha { display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr) 60px 64px; align-items: center; column-gap: 14px; padding: 7px 0; border-top: 1px solid var(--linha); }
 .barras__nome { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .barras__trilho { height: 8px; border-radius: 2px; background: color-mix(in srgb, var(--carvao) 70%, transparent); overflow: hidden; }
 .barras__cheio { display: block; height: 100%; border-radius: 2px; background: var(--nevoa); }
@@ -364,11 +369,15 @@ kbd { font: 11px var(--fonte-ui); color: var(--dica); }
 .barras__valor { text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
 
 .ranking { list-style: none; margin: 0; padding: 0; }
-.ranking__linha { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: baseline; column-gap: 10px; padding: 8px 0; border-top: 1px solid var(--linha); }
+.ranking__linha { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto 64px; align-items: baseline; column-gap: 10px; padding: 8px 0; border-top: 1px solid var(--linha); }
 .ranking__pos { color: var(--pedra); font-size: 12px; font-variant-numeric: tabular-nums; }
 .ranking__nomes { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .ranking__nome { min-width: 0; font: 500 14px/1.35 var(--fonte-titulo); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ranking__grupo { flex-shrink: 0; font-size: 12px; color: var(--apagado); }
 .ranking__valor { font-weight: 500; font-variant-numeric: tabular-nums; }
+
+.barras__tokens, .ranking__tokens { text-align: right; color: var(--suave); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tokens--vazio { color: var(--apagado); font-size: 12px; }
+.resumo__tokens { margin-top: 6px; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
 
 .estat-vazio { margin: 0; padding: 18px 0; border-top: 1px solid var(--linha); color: var(--suave); }

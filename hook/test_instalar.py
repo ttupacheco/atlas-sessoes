@@ -321,5 +321,20 @@ class InstalarSalvarTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.comando))
 
 
+class TestMaestro(unittest.TestCase):
+    def test_instala_atualiza_e_respeita_a_de_outro(self):
+        with tempfile.TemporaryDirectory() as base:
+            self.assertTrue(instalar.instalar_maestro(base))
+            self.assertFalse(instalar.instalar_maestro(base))
+            skill = os.path.join(base, 'skills', 'maestro', 'SKILL.md')
+            with open(skill, 'w', encoding='utf-8') as f:
+                f.write('antiga')
+            self.assertTrue(instalar.instalar_maestro(base))
+        with tempfile.TemporaryDirectory() as base:
+            os.makedirs(os.path.join(base, 'skills', 'maestro'))
+            self.assertFalse(instalar.instalar_maestro(base))
+            self.assertEqual(os.listdir(os.path.join(base, 'skills', 'maestro')), [])
+
+
 if __name__ == '__main__':
     unittest.main()
